@@ -20,7 +20,7 @@ import (
 	"github.com/kyzer1023/bruny-windows-cli/internal/fakebruny"
 )
 
-// T3a (PLAN §3.1): the real bruny.exe, built with -tags testhooks, runs
+// T3a: the real bruny.exe, built with -tags testhooks, runs
 // inside a real pseudoconsole and talks to fakebruny over loopback http.
 
 const apiKey = "abx_conpty_test"

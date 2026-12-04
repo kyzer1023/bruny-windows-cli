@@ -26,7 +26,7 @@ func grantEveryoneModify(t *testing.T, path string) {
 	}
 }
 
-// Regression (review): a config folder others can write to lets them swap
+// Regression: a config folder others can write to lets them swap
 // config.json, so neither Save nor Load may trust it.
 func TestSharedConfigFolderIsRefused(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "shared")
@@ -58,7 +58,7 @@ func TestWritableConfigFileIsRefused(t *testing.T) {
 	}
 }
 
-// Regression (re-review #1): Save must not replace an existing config.json
+// Regression: Save must not replace an existing config.json
 // that others control, even when its folder is private.
 func TestSaveRefusesUnsafeExistingDestination(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".bruny")
@@ -72,7 +72,7 @@ func TestSaveRefusesUnsafeExistingDestination(t *testing.T) {
 	}
 }
 
-// Regression (re-review #1): BRUNY_CONFIG through a junction is refused for
+// Regression: BRUNY_CONFIG through a junction is refused for
 // both Load and Save, even when the junction points at a private folder.
 func TestConfigThroughJunctionIsRefused(t *testing.T) {
 	base := t.TempDir()

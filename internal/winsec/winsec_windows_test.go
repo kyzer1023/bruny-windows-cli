@@ -185,7 +185,7 @@ func TestOpenSSHAcceptsPrivateFile(t *testing.T) {
 	}
 }
 
-// Regression (re-review #2): only a plain ACCESS_ALLOWED entry can be judged;
+// Regression: only a plain ACCESS_ALLOWED entry can be judged;
 // any other entry that may grant access (callback/conditional, object,
 // unknown) must fail closed. Deny and inherit-only entries are harmless.
 func TestCheckSecurityACETypes(t *testing.T) {
@@ -236,7 +236,7 @@ func icacls(t *testing.T, args ...string) {
 	}
 }
 
-// Regression (re-review #1): the config folder is opened without following
+// Regression: the config folder is opened without following
 // junctions and held so it cannot be swapped; reads go through the checked
 // handle.
 func TestSafeDir(t *testing.T) {
@@ -316,7 +316,7 @@ func TestSafeDirRefusesSymlinkedFile(t *testing.T) {
 	}
 }
 
-// Regression (re-review #5, Windows): a file over the limit is an error,
+// Regression (Windows): a file over the limit is an error,
 // not silently truncated; a file exactly at the limit still reads.
 func TestReadPrivateFileTooLarge(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".bruny")
@@ -464,7 +464,7 @@ func TestCheckPrivate(t *testing.T) {
 	}
 }
 
-// Regression (review #2): a key whose DACL is not protected (inherited
+// Regression: a key whose DACL is not protected (inherited
 // entries apply) or grants others read access is repaired through the
 // handle it is read from: afterwards its DACL is protected and private.
 func TestReadKeyFileRepairsDACL(t *testing.T) {
@@ -519,7 +519,7 @@ func TestReadKeyFileRepairsDACL(t *testing.T) {
 	}
 }
 
-// Regression (review #2 re-review): a key that is already private is read
+// Regression: a key that is already private is read
 // without asking for WRITE_DAC, so a read-only key whose access list the
 // user may not change (owned by Administrators, say) still reads. Only a
 // repair opens a second handle with WRITE_DAC. The hook refuses WRITE_DAC

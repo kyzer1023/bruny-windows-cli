@@ -459,7 +459,7 @@ func TestParseInterspersed(t *testing.T) {
 	}
 }
 
-// Regression (review): Ctrl+C must end login even when the piped stdin
+// Regression: Ctrl+C must end login even when the piped stdin
 // never reaches EOF, and the device prompt must give up too.
 func TestInterruptDuringBlockedReads(t *testing.T) {
 	h := newHarness(t)
@@ -489,7 +489,7 @@ func TestInterruptDuringBlockedReads(t *testing.T) {
 	}
 }
 
-// Regression (review): the key must never be sent over plain http, from
+// Regression: the key must never be sent over plain http, from
 // any source, and an empty /me must not validate a key.
 func TestPlainHTTPURLRefused(t *testing.T) {
 	h := newHarness(t)
@@ -501,7 +501,7 @@ func TestPlainHTTPURLRefused(t *testing.T) {
 	h.run("login", "--api-key", testKey).want(t, 1, "did not identify an account")
 }
 
-// Regression (re-review #3): a config holding only a case-variant key
+// Regression: a config holding only a case-variant key
 // ("API_KEY") must be scrubbed by logout, checked on disk.
 func TestLogoutScrubsCaseVariantKey(t *testing.T) {
 	h := newHarness(t)
@@ -523,7 +523,7 @@ func TestLogoutScrubsCaseVariantKey(t *testing.T) {
 	h.run("logout").want(t, 0, "not signed in")
 }
 
-// Regression (re-review #5): an obsolete http address in the config must
+// Regression: an obsolete http address in the config must
 // not block logout, and login --url https://… must replace it.
 func TestHTTPConfigURLDoesNotBlockLogoutOrLogin(t *testing.T) {
 	h := newHarness(t)
@@ -548,7 +548,7 @@ func TestHTTPConfigURLDoesNotBlockLogoutOrLogin(t *testing.T) {
 	h.run("whoami").want(t, 0, "jane@example.com")
 }
 
-// Regression (re-review #2): logout scrubs a credential stored as
+// Regression: logout scrubs a credential stored as
 // "apiKey" (camelCase), alone or next to "api_key", end to end through
 // Main, and keeps unrelated unknown fields.
 func TestLogoutScrubsCamelCaseAPIKey(t *testing.T) {
@@ -579,7 +579,7 @@ func TestLogoutScrubsCamelCaseAPIKey(t *testing.T) {
 	}
 }
 
-// Regression (re-review #4): an interactive login against a plain-http
+// Regression: an interactive login against a plain-http
 // address fails before any request (no device code is fetched) and
 // before a sign-in link is opened or printed. login --url https://...
 // still recovers.

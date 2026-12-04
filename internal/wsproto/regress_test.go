@@ -541,7 +541,7 @@ func TestReadLimitBoundary(t *testing.T) {
 	}
 }
 
-// ---- re-review fixes -------------------------------------------------------
+// ---- regression tests -------------------------------------------------------
 
 // flushFailTerm takes keystrokes like fakeTerm but fails every write: with
 // an attach filter holding a partial OSC prefix, the only write is the

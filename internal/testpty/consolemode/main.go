@@ -1,6 +1,6 @@
 //go:build windows
 
-// Command consolemode is a helper for the ConPTY tests (PLAN §3.1, T3a). It
+// Command consolemode is a helper for the ConPTY tests (T3a). It
 // runs inside the same pseudoconsole as bruny.exe:
 //
 //	consolemode report FILE      write the console's modes and code pages to FILE

@@ -25,7 +25,7 @@ func openTestDir(t *testing.T) (*SafeDir, string) {
 	return d, dir
 }
 
-// Regression (review #3): Lock is exclusive across handles, so
+// Regression: Lock is exclusive across handles, so
 // read-merge-replace updates cannot interleave.
 func TestLockIsExclusive(t *testing.T) {
 	d, dir := openTestDir(t)
@@ -65,7 +65,7 @@ func TestLockIsExclusive(t *testing.T) {
 	}
 }
 
-// Regression (review #3): N concurrent read-modify-write cycles under the
+// Regression: N concurrent read-modify-write cycles under the
 // lock lose nothing.
 func TestLockSerializesUpdates(t *testing.T) {
 	d, dir := openTestDir(t)
@@ -108,7 +108,7 @@ func TestLockSerializesUpdates(t *testing.T) {
 	}
 }
 
-// Regression (reviews #1, #7): CreateFileExclusive never replaces an
+// Regression: CreateFileExclusive never replaces an
 // existing file, even an empty one, and reports os.ErrExist.
 func TestCreateFileExclusive(t *testing.T) {
 	d, dir := openTestDir(t)

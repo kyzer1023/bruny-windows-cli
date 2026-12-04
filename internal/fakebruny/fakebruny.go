@@ -1,5 +1,5 @@
 // Package fakebruny is an in-process TLS fake of the Bruny REST and
-// WebSocket APIs for tests (PLAN §3.1, tier T2). It follows the shapes
+// WebSocket APIs for tests (tier T2). It follows the shapes
 // observed live on 2026-12-04 (SPEC §2.4) and can script edge cases:
 // injected 409/503 errors with Retry-After, long-polled operations
 // (?wait=), Idempotency-Key replay, pagination, trial-plan limits, locked

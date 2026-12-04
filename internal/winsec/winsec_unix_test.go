@@ -27,7 +27,7 @@ func isUnsafe(err error) bool {
 	return errors.As(err, &ue)
 }
 
-// Regression (re-review #1, POSIX): the folder is anchored by an open
+// Regression (POSIX): the folder is anchored by an open
 // descriptor. After it is checked, moving it away and planting another
 // folder at the same path must not redirect reads or writes.
 func TestSafeDirPOSIXAnchorsDescriptor(t *testing.T) {
@@ -248,7 +248,7 @@ func TestSafeDirPOSIXForeignOwnerAsRoot(t *testing.T) {
 	}
 }
 
-// Regression (re-review #5, POSIX): a config over the limit is an error,
+// Regression (POSIX): a config over the limit is an error,
 // not a silently truncated (and so empty, signed-out) file.
 func TestReadPrivateFileTooLargePOSIX(t *testing.T) {
 	dir := privateDir(t)
@@ -320,7 +320,7 @@ func TestWriteFileAtomicKeepACLUnix(t *testing.T) {
 	}
 }
 
-// Regression (review #2, POSIX): a group- or world-readable key is made
+// Regression (POSIX): a group- or world-readable key is made
 // 0600 with fchmod on the descriptor it is read from.
 func TestReadKeyFileRepairsModeUnix(t *testing.T) {
 	d, dir := openTestDir(t)

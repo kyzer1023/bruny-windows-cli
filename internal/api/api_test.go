@@ -266,7 +266,7 @@ func TestUnknownEndpoint404(t *testing.T) {
 	}
 }
 
-// Regression (review): a repeated cursor must fail, not return a partial
+// Regression: a repeated cursor must fail, not return a partial
 // list that ref resolution would trust.
 func TestRepeatedCursorIsAnError(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -282,7 +282,7 @@ func TestRepeatedCursorIsAnError(t *testing.T) {
 	}
 }
 
-// Regression (review): never follow a redirect to another origin or to
+// Regression: never follow a redirect to another origin or to
 // http with the bearer key.
 func TestRedirectDowngradeRefused(t *testing.T) {
 	var leaked bool
@@ -302,7 +302,7 @@ func TestRedirectDowngradeRefused(t *testing.T) {
 	}
 }
 
-// Regression (re-review #3): replacing Client.HTTP with a plain
+// Regression: replacing Client.HTTP with a plain
 // http.Client (Go's default redirect policy) must not let the key follow
 // an https->http same-host redirect or a cross-origin one. A caller's own
 // CheckRedirect still runs for redirects the guard allows.
@@ -361,7 +361,7 @@ func TestReplacedHTTPClientStillRefusesUnsafeRedirects(t *testing.T) {
 	}
 }
 
-// Regression (final review #1): a caller CheckRedirect that rewrites
+// Regression: a caller CheckRedirect that rewrites
 // req.URL after the guard approved it (to another origin, or to plain
 // http on the same host) and returns nil is still refused, and the key
 // never reaches the rewritten destination.
@@ -440,7 +440,7 @@ func TestCallerCheckRedirectCannotRewriteDestination(t *testing.T) {
 	}
 }
 
-// Regression (review): the wait cap bounds an in-flight long poll too.
+// Regression: the wait cap bounds an in-flight long poll too.
 func TestWaitDeadlineBoundsInFlightPoll(t *testing.T) {
 	fb := fakebruny.New(key)
 	defer fb.Close()
@@ -456,7 +456,7 @@ func TestWaitDeadlineBoundsInFlightPoll(t *testing.T) {
 	}
 }
 
-// Regression (re-review #6): api.New callers cannot send the key over
+// Regression: api.New callers cannot send the key over
 // plain http to a non-loopback host; loopback http stays usable.
 func TestBearerOnlyOverHTTPSOrLoopback(t *testing.T) {
 	c := api.New("http://bruny.invalid", key, "t")
@@ -483,7 +483,7 @@ func TestBearerOnlyOverHTTPSOrLoopback(t *testing.T) {
 	}
 }
 
-// Regression (re-review #7): a final 3xx (here without Location) is an
+// Regression: a final 3xx (here without Location) is an
 // error, so delete cannot "succeed" without a 2xx.
 func TestFinal3xxIsNotSuccess(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

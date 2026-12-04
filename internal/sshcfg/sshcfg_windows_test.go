@@ -174,7 +174,7 @@ func TestInboxSSHParsesGeneratedConfig(t *testing.T) {
 	}
 }
 
-// Regression (reviews #4 and #6): each Windows spelling of the Include
+// Regression (Windows): each spelling of the Include
 // target counts only for the client that resolves it (verified with
 // ssh -G -F on both): Win32-OpenSSH takes C:/..., C:\... and "~\"; Git for
 // Windows ssh takes /c/... and reads C:/... as relative, and a backslash

@@ -19,7 +19,7 @@ import (
 	"github.com/kyzer1023/bruny-windows-cli/internal/wsproto"
 )
 
-// Regression (review #8): "ssh --stdio" interrupted while waking the
+// Regression: "ssh --stdio" interrupted while waking the
 // machine exits 255 (OpenSSH's connection-failure status), not 130, with
 // one diagnostic on stderr and nothing on stdout.
 func TestSSHStdioCancelledDuringWakeExits255(t *testing.T) {
@@ -46,7 +46,7 @@ func TestSSHStdioCancelledDuringWakeExits255(t *testing.T) {
 	}
 }
 
-// Regression (review #8): interrupted while retrying the tunnel, also 255
+// Regression: interrupted while retrying the tunnel, also 255
 // and one "bruny: interrupted" line.
 func TestSSHStdioCancelledDuringRetryExits255(t *testing.T) {
 	h := newHarness(t)
@@ -66,7 +66,7 @@ func TestSSHStdioCancelledDuringRetryExits255(t *testing.T) {
 	}
 }
 
-// Regression (review #9): a refused upgrade is retried by HTTP status: 503
+// Regression: a refused upgrade is retried by HTTP status: 503
 // with no body at all, and 409 port_closed.
 func TestSSHStdioRetriesEmptyBody503(t *testing.T) {
 	h := newHarness(t)
@@ -120,7 +120,7 @@ func TestRetryableByStatus(t *testing.T) {
 	}
 }
 
-// Regression (review #10): a full refresh leaves out machines being
+// Regression: a full refresh leaves out machines being
 // deleted (still listed, desired state "deleted") and prunes their
 // entries, as the resolver does.
 func TestSSHConfigSkipsMachinesBeingDeleted(t *testing.T) {
@@ -169,7 +169,7 @@ func (h *harness) fingerprint() string {
 	return k.Fingerprint()
 }
 
-// Regression (review #4): a key regenerated after a machine was set up
+// Regression: a key regenerated after a machine was set up
 // (host keys already known) is installed on the next "ssh --stdio", here
 // while the machine is paused and woken by that same connection.
 func TestSSHStdioReinstallsRegeneratedKey(t *testing.T) {
@@ -215,7 +215,7 @@ func TestSSHStdioReinstallsRegeneratedKey(t *testing.T) {
 	}
 }
 
-// Regression (review #5): with USERPROFILE not the profile folder (always
+// Regression: with USERPROFILE not the profile folder (always
 // so for a test's temporary home), ssh-config says how to point ssh at
 // the config it wrote, and --check warns.
 func TestSSHConfigRedirectedHome(t *testing.T) {
@@ -233,7 +233,7 @@ func TestSSHConfigRedirectedHome(t *testing.T) {
 	r.want(t, 1, "!! home folder", want)
 }
 
-// Regression (review #12): --check reports VS Code's remote.SSH.path and
+// Regression: --check reports VS Code's remote.SSH.path and
 // counts a missing one as a problem.
 func TestSSHConfigCheckVSCodePath(t *testing.T) {
 	h := newHarness(t)
@@ -256,7 +256,7 @@ func TestSSHConfigCheckVSCodePath(t *testing.T) {
 	r := h.run("ssh-config", "--check")
 	r.want(t, 1, "VS Code remote.SSH.path", missing, "!! not found (set in "+files[0]+")")
 
-	// Regression (review #12 re-review): a file that exists but is not a
+	// Regression: a file that exists but is not a
 	// working OpenSSH client is a problem too; a real client is not.
 	setPath := func(p string) result {
 		t.Helper()
@@ -316,7 +316,7 @@ func problems(t *testing.T, stderr string) int {
 	return n
 }
 
-// Regression (review #2 re-review): "ssh-config NAME" does its remote work
+// Regression: "ssh-config NAME" does its remote work
 // first and commits ssh_config, known_hosts and the installed-key state
 // together; a "--remove NAME" that runs in the middle of that remote work
 // is then undone whole by the setup (one clean serialization), never left

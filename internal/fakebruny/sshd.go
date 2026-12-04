@@ -22,7 +22,7 @@ import (
 )
 
 // SSHD is an in-process SSH server (golang.org/x/crypto/ssh) behind the
-// fake's tcp endpoint (PLAN §3.1, tier T3b), so the real OpenSSH clients
+// fake's tcp endpoint (tier T3b), so the real OpenSSH clients
 // can be tested against "bruny ssh --stdio". It plays the machine's side
 // of the OpenSSH integration:
 //

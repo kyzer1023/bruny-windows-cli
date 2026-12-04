@@ -1,8 +1,8 @@
 # Bruny Windows CLI — Technical Specification
 
-Phases 1–7 are implemented. Phase 8 covers hardening and v1.0 readiness. Live findings tagged **[L]** in §2.4 come from the 2026-12-04 API investigation. The full live smoke, signed installation and manual Windows and VS Code checks remain release prerequisites. See the [release checklist](./PLAN.md#release-status). The compatibility target is upstream `bruny` **v0.6.3** (`/cli/VERSION`, released 2026-12-01).
+This independent clean-room Windows client interoperates with upstream `bruny` **v0.6.3** (`/cli/VERSION`, released 2026-12-01) as a black box. Live findings tagged **[L]** come from the 2026-12-04 investigation. Live smoke, signed installation, and manual Windows and VS Code checks remain before v1.0. See the [release status](README.md#status).
 
-This document specifies a native Windows implementation of the `bruny` command-line tool: the command surface, the REST and WebSocket APIs it depends on, the protocol details that the public docs do not cover, and the Windows-specific engineering design. [PLAN.md](./PLAN.md) holds the phased implementation and verification plan.
+This document specifies a native Windows implementation of the `bruny` command-line tool: the command surface, the REST and WebSocket APIs it depends on, the protocol details that the public docs do not cover, and the Windows-specific engineering design. See the README for [build instructions](README.md#build-from-source) and [verification](README.md#develop-and-verify-on-windows).
 
 ---
 
@@ -17,18 +17,20 @@ Each fact below carries a tag saying where it came from:
 | **[I]** | https://bruny.dev/install, which redirects with a 302 to https://app.bruny.dev/cli/install.sh | Authoritative, public |
 | **[S]** | https://app.bruny.dev/cli/SHA256SUMS, `/cli/VERSION`, and unauthenticated `GET /v1/regions\|plans\|images` | Authoritative, observed 2026-12-04 |
 | **[B]** | Static string and symbol inspection of the public release binary `bruny-linux-amd64` v0.6.3 (SHA-256 `77b4ef18…bf4`) using `go version -m` and printable strings | Strong inference. Undocumented, so it may change without notice |
-| **[L]** | Live observation 2026-12-04: unauthenticated route probing (404 "No such endpoint." vs 401 means the route exists), read-only same-origin GETs from the signed-in dashboard via the Playwright MCP Chrome extension, and static inspection of the public dashboard JS bundle (`/assets/index-*.js`) for routes, enums and the snapshot create payload | Authoritative for the dashboard/session path; API-key path assumed identical |
+| **[L]** | Live observation 2026-12-04: unauthenticated route probing (404 "No such endpoint." vs 401 means the route exists), read-only same-origin GETs from the dashboard in a signed-in browser session, and static inspection of the public dashboard JS bundle (`/assets/index-*.js`) for routes, enums and the snapshot create payload | Authoritative for the dashboard/session path; API-key path assumed identical |
 | **[P]** | Official Linux v0.6.3 CLI run against a loopback HTTP and WebSocket fixture | Observed client behavior |
 | **[A]** | Our assumption or design choice | To be confirmed |
 
 Docs URLs that return the SPA shell (`/llms.txt`, `/sitemap.xml`) contain nothing more. The docs consist of exactly two pages.
+
+The clean-room implementation used only public documentation, observed wire behavior, and printable string and symbol facts. The upstream binary was neither disassembled nor decompiled, and no upstream code was copied.
 
 ### 0.1 Upstream implementation facts [B]
 
 - Language: **Go 1.26.11**, module `github.com/attabox/attabox-cli`. The repository is private: `github.com/attabox` exists, but the repo returns 404. Build flags: `CGO_ENABLED=0 -trimpath`, GOAMD64=v1. Size: 7.4 MB for linux/amd64, symbols not stripped.
 - Dependencies (complete list): `github.com/coder/websocket v1.8.15`, `golang.org/x/crypto v0.59.0` (ssh key generation and parsing), `golang.org/x/sys v0.50.0`, `golang.org/x/term v0.48.0`. The CLI framework is the standard library `flag` package. There is no cobra.
 - A single `main` package. Source files: `api.go commands.go config.go connect.go host.go login.go main.go snapshot.go sshconfig.go sync.go transfer.go tunnel.go update.go winch_unix.go`.
-- **The only platform-specific file is `winch_unix.go` (SIGWINCH).** The upstream code base is therefore close to building for `GOOS=windows`. This shapes the strategy decision in PLAN.md §7.
+- **The only platform-specific file is `winch_unix.go` (SIGWINCH).** The upstream code base is therefore close to building for `GOOS=windows`. The upstream source is private, so this is a separate clean-room implementation structured so Windows support could be contributed upstream.
 - The product was formerly called **attabox**. The binary still honors the `ATTABOX_` environment prefix and an older config path, and its dev URL is `https://attabox-app.ngrok.dev`.
 
 ---
@@ -263,7 +265,7 @@ Common rules:
 
 | Item | Path | Content |
 |---|---|---|
-| Windows config | `%USERPROFILE%\.bruny\config.json` (PLAN.md Q-3) | `api_key`, `url`, and `account`. Logout removes the saved key and account and keeps the URL. |
+| Windows config | `%USERPROFILE%\.bruny\config.json` (§6.5) | `api_key`, `url`, and `account`. Logout removes the saved key and account and keeps the URL. |
 | Official Linux config [P] | `$XDG_CONFIG_HOME/bruny/config.json`, or `~/.config/bruny/config.json` when unset | `url` and `api_key`. Mode `0600`. Logout deletes the file. |
 | Official Linux legacy config [P] | `~/.config/attabox/config.json` | The official CLI reads the file in place. |
 | SSH | `~/.bruny/ssh_config`, `~/.bruny/id_ed25519{,.pub}`, `~/.bruny/known_hosts` | §5 |
@@ -303,8 +305,8 @@ Dry-run output uses a six-character action column and one space before the path,
 ### 4.5 Exit codes [A]
 `exec` uses the remote status (0–255). A local or API error exits 1 with `bruny: <message>` on stderr. Usage errors, including invoking `bruny` with no arguments, exit 2. Explicit help exits 0. `attach` exits 0 on detach. Both `ssh` and `attach` exit 0 on close 4000 and 1 on close 4003 or another abnormal close (G-12). See §6.3 for `ssh --stdio`.
 
-### 4.6 Self-update [B][I]
-The CLI fetches `{signed-in origin}/cli/VERSION` and compares it semver-style (`releaseLess`), so dev builds (`isRelease` false) are skipped unless `--force`. It downloads `/cli/bruny-{os}-{arch}`, checks it against `/cli/SHA256SUMS` ("the download did not match its checksum; try again"), writes `.bruny-update-*` next to the binary, and renames over itself. It prints "Updated bruny X to Y at PATH." or "X is up to date". If the binary is not writable: "… cannot be replaced (…). Run it with the rights to write there, or install again: curl -fsSL {url}/cli/install.sh | sh". `--check` only reports.
+### 4.6 Upstream self-update [B][I]
+The upstream CLI fetches `{signed-in origin}/cli/VERSION` and compares it semver-style (`releaseLess`), so dev builds (`isRelease` false) are skipped unless `--force`. It downloads `/cli/bruny-{os}-{arch}`, checks it against `/cli/SHA256SUMS` ("the download did not match its checksum; try again"), writes `.bruny-update-*` next to the binary, and renames over itself. It prints "Updated bruny X to Y at PATH." or "X is up to date". If the binary is not writable: "… cannot be replaced (…). Run it with the rights to write there, or install again: curl -fsSL {url}/cli/install.sh | sh". `--check` only reports. See §6.6 for the Windows updater.
 
 ---
 
@@ -319,11 +321,11 @@ The CLI fetches `{signed-in origin}/cli/VERSION` and compares it semver-style (`
 
 ## 6. Windows-native engineering design
 
-Minimum OS [A]: Windows 10 1809 (build 17763) or Windows 11, on amd64 and arm64. That build is where VT input and output in conhost and ConPTY (used by the test harness) are reliable. Dev host: Windows 11 25H2 (26200).
+Minimum OS [A]: Windows 10 1809 (build 17763) or Windows 11, on amd64 and arm64. That build is where VT input and output in conhost and ConPTY (used by the test harness) are reliable. Tested on Windows 11 25H2 (build 26200).
 
 ### 6.1 Terminal I/O (`ssh`, `attach`)
 
-The client does **not** need ConPTY. ConPTY is for programs that *host* a terminal. `bruny` is a terminal *client*: it puts the user's existing console into VT raw mode and relays bytes. ConPTY is used only in the automated tests (§PLAN 3.3).
+`bruny` puts the user's existing console into VT raw mode and relays bytes. The automated tests use ConPTY to host the CLI.
 
 **Entering raw mode** (package `internal/console`, using `golang.org/x/sys/windows`):
 1. Get `hIn = GetStdHandle(STD_INPUT_HANDLE)` and `hOut = STD_OUTPUT_HANDLE`. Require `GetConsoleMode` to succeed on both. Otherwise see the non-console fallback below.
@@ -332,7 +334,7 @@ The client does **not** need ConPTY. ConPTY is for programs that *host* a termin
 4. Output mode = original `| ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN | ENABLE_PROCESSED_OUTPUT`. If this fails (legacy console), exit with: "this console does not support VT sequences; use Windows Terminal or disable 'Use legacy console'".
 5. `SetConsoleOutputCP(65001)` and `SetConsoleCP(65001)`.
 
-**Input reader.** Use a `ReadConsoleInputW` loop, not `os.Stdin.Read`. Go's console `Read` goes through `ReadConsoleW` and has known quirks: Ctrl+Z (0x1A) is treated as EOF in some code paths, and UTF-16 surrogate pairs can be split. Verify the Ctrl+Z behavior in Phase 2 and keep the custom reader regardless. Processing rules:
+**Input reader.** The client reads input records with `ReadConsoleInputW` to preserve literal Ctrl+Z (0x1A) and combine UTF-16 surrogate pairs across records. Processing rules:
 - `KEY_EVENT` with `bKeyDown` set: emit `uChar` (UTF-16) `wRepeatCount` times. Combine high and low surrogates across records before converting to UTF-8. Ignore `uChar == 0` (bare modifiers). With VT input on, arrows, function keys and Alt combinations already arrive as VT sequences in `uChar`.
 - Key-up of Alt that carries a character: emit it. This is the Alt+Numpad composition edge case.
 - `WINDOW_BUFFER_SIZE_EVENT`: trigger a resize check. Ignore `FOCUS_EVENT` and `MENU_EVENT`.
@@ -347,9 +349,9 @@ The client does **not** need ConPTY. ConPTY is for programs that *host* a termin
 - Ctrl+C in raw mode: not a signal. 0x03 is forwarded to the remote side, as it should be.
 - Ctrl+Break, `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT`, `CTRL_SHUTDOWN_EVENT`: Go's `os/signal` delivers these as `os.Interrupt` or `syscall.SIGTERM`. On close, Windows allows about 5 s, so restore the console, send a WS close (1000), and exit within 500 ms.
 - `os.Exit` paths: the CLI routes everything through `exit(code)`, which restores first.
-- Hard kill (`TerminateProcess`): cannot be handled. Document `reset` or reopening the tab as the recovery.
+- A hard kill (`TerminateProcess`) bypasses restoration. Open a new terminal tab to recover.
 
-**Non-console stdin** (mintty or Git Bash pipes, redirected input). `GetConsoleMode` fails. For `attach` and `ssh`, if stdin is a pipe whose name matches the msys or cygwin pty pattern (`\\.\pipe\msys-*-pty*`), fail with guidance to use `winpty bruny …` or Windows Terminal. Otherwise run in "dumb" mode: forward bytes, send no resize except 80×24, and treat EOF as detach. **Phase 2 decision: support level for mintty (Q-7).**
+**Non-console stdin** (mintty or Git Bash pipes, redirected input). `GetConsoleMode` fails. For `attach` and `ssh`, if stdin is a pipe whose name matches the msys or cygwin pty pattern (`\\.\pipe\msys-*-pty*`), fail with guidance to use `winpty bruny …` or Windows Terminal. Otherwise run in "dumb" mode: forward bytes, send no resize except 80×24, and treat EOF as detach.
 
 ### 6.2 exec, pipes and arguments on Windows
 
@@ -359,13 +361,12 @@ The client does **not** need ConPTY. ConPTY is for programs that *host* a termin
   - `cmd`: `bruny exec box -- "cat > f" < f` is byte-exact.
   - PowerShell 5.1: native-to-native pipes and `Get-Content |` are **re-encoded text** (`$OutputEncoding`, CRLF added), and `<` is not supported. Use `cmd /c`, or PowerShell 7.4+ where native byte pipelines are preserved.
   - PowerShell capturing `bruny` output decodes with `[Console]::OutputEncoding`.
-  - Optional Windows-only extension `exec --input FILE`, a deviation that needs approval (Q-8).
-- **Argument quoting.** Go parses the Windows command line with `CommandLineToArgvW` rules. Joining several COMMAND arguments uses POSIX single-quote escaping (`'…'\''…'`), matching upstream `shellQuote`. Golden tests cover cmd, PowerShell 5.1 (legacy native argument passing breaks embedded `"`) and PowerShell 7.3+ (`$PSNativeCommandArgumentPassing = 'Standard'`). Document: prefer a single quoted argument.
-- **Ctrl+C during a non-TTY exec.** The protocol has no signal message (G-6). Plan: on the first Ctrl+C, close the WS (1000) and exit 130; assume the server kills the remote process on disconnect, and verify that live.
+- **Argument quoting.** Go parses the Windows command line with `CommandLineToArgvW` rules. Joining several COMMAND arguments uses POSIX single-quote escaping (`'…'\''…'`), matching upstream `shellQuote`. Golden tests cover cmd, PowerShell 5.1 (legacy native argument passing breaks embedded `"`) and PowerShell 7.3+ (`$PSNativeCommandArgumentPassing = 'Standard'`). The README describes quoting for each shell.
+- **Ctrl+C during a non-TTY exec.** Ctrl+C cancels the local command context. During an active exec session, the client attempts a normal WebSocket close (1000), bounds the wait to 500 ms, and exits 130. The protocol exposes no signal message. Whether the remote process exits on disconnect remains open (G-6).
 
 ### 6.3 Windows OpenSSH integration (`ssh-config`, `ssh --stdio`)
 
-**Client discovery** (for diagnostics, `bruny ssh-config --check` [A], and messages): `%SystemRoot%\System32\OpenSSH\ssh.exe` is the inbox Win32-OpenSSH (9.5p2 on this host). Also check `where ssh`, Git for Windows `usr\bin\ssh.exe` (an MSYS build, OpenSSH 10.3 here), and VS Code's `remote.SSH.path`. If none is found, print `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`.
+**Client discovery** (for diagnostics, `bruny ssh-config --check` [A], and messages): `%SystemRoot%\System32\OpenSSH\ssh.exe` is the inbox Win32-OpenSSH (9.5p2 on Windows 11 25H2). Also check `where ssh`, Git for Windows `usr\bin\ssh.exe` (an MSYS build, OpenSSH 10.3p1 in the tested installation), and VS Code's `remote.SSH.path`. If none is found, print `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`.
 
 **Config locations** (verified 2026-12-04 against Win32-OpenSSH 9.5p2 and Git for Windows OpenSSH 10.3p1, with `ssh -G -F` and the T3b tests). By default both clients read `~/.ssh/config` from the user's **profile folder**. In a config file, both expand `~` (and resolve a relative `Include` against `~/.ssh`) through `$HOME` when it is set, else through the profile folder. Keep the upstream layout under `%USERPROFILE%\.bruny\`. When `~` means that home for both clients (the profile folder is `%USERPROFILE%`, and `$HOME` is unset or the same), bruny writes `Include ~/.bruny/ssh_config` and `~/.bruny/...` paths, which work unchanged for both clients, VS Code and Cursor. Otherwise (a redirected profile, a different `$HOME`, or the T3b tests) it writes absolute paths, which do not depend on `$HOME`. `IdentityFile` and `UserKnownHostsFile` use `C:/...`, which both clients read. The Include names the file twice, as `Include "C:/.../.bruny/ssh_config" "/c/.../.bruny/ssh_config"`. Win32-OpenSSH resolves `C:/...` and finds nothing at `/c/...`. Git for Windows ssh reads `C:/...` as relative to `~/.ssh` (no match) and resolves `/c/...`. A pattern that matches no file is skipped, so each client loads the file exactly once. For the same reason, `--check` and setup count an existing Include only when it reaches `~/.bruny/ssh_config` for both clients. A `C:/...`-only Include is not enough, so bruny adds its own line. With a redirected profile, plain `ssh NAME` reads the profile folder's config, so `ssh-config` and `--check` say to use `ssh -F "%USERPROFILE%\.ssh\config" NAME`. Win32-OpenSSH starts ProxyCommand with `CreateProcessW` (no shell, `%%` unescaped to `%`, no `%VAR%` expansion). Git for Windows runs it with `bash -c`, so `$` and backticks in the bruny path are refused.
 
@@ -381,7 +382,7 @@ Host my-box
   ServerAliveInterval 30
 ```
 
-- Resolve the path with `os.Executable()` and `filepath.EvalSymlinks`. If the path is a scoop shim or a WinGet links symlink, use the stable shim path so updates don't break the config ([A], verify per channel).
+- The CLI gets the path with `os.Executable()` and resolves symlinks with `filepath.EvalSymlinks`. It preserves stable paths under Scoop's shims and app `current` directories and under WinGet's `Links` directory so package updates can replace the target without changing the proxy path.
 - Reject or escape `%` in the path (ssh expands `%` tokens) by doubling it to `%%`. Paths containing `"` are invalid on Windows anyway.
 - Host aliases are machine names. Bruny names are lowercase `[a-z0-9-]`. Refuse names with whitespace or glob characters (`*?!`).
 
@@ -404,14 +405,14 @@ Host my-box
 |---|---|
 | Separators | Internally every relative path is a slash path (`path`, not `filepath`). Convert at the boundary with `filepath.ToSlash` and `FromSlash`. Remote paths are never touched by `filepath` |
 | Local roots | Accept drive-absolute paths (`C:\x`), relative paths, UNC (`\\srv\share\x`) and `\\?\` paths. A trailing `\` or `/` both mean "contents of". `C:` alone (drive-relative) resolves against the drive's cwd per Windows rules. Go adds `\\?\` for long absolute paths automatically. Also ship a `longPathAware` manifest (§6.6) |
-| Invalid names on pull | Linux names can be illegal on Windows: `<>:"\|?*`, control characters 0x00–0x1F, trailing `.` or space, reserved device names (`CON PRN AUX NUL COM1–9 LPT1–9` and superscript variants, with any extension), and non-UTF-8 byte names. **Default: fail before writing anything** with the list of offending paths, and suggest `--exclude`. Q-9 asks whether to offer `--skip-invalid` |
+| Invalid names on pull | Linux names can be illegal on Windows: `<>:"\|?*`, control characters 0x00–0x1F, trailing `.` or space, reserved device names (`CON PRN AUX NUL COM1–9 LPT1–9` and superscript variants, with any extension), and non-UTF-8 byte names. **Default: fail before writing anything** with the list of offending paths, and suggest `--exclude`. |
 | Case collisions | NTFS directories are case-insensitive by default. Detect two remote entries whose names fold to the same name within one directory, using simple Unicode case folding. Fail by default, using the same policy as invalid names. Skip the check when the target dir is case-sensitive (`GetFileInformationByHandleEx(FileCaseSensitiveInfo)`, WSL-style dirs). Plan comparisons look up local entries case-insensitively |
 | Unicode | Windows names are UTF-16. An unpaired surrogate cannot be encoded in UTF-8, so warn and skip it on push. Normalization: no NFC/NFD conversion, bytes are compared as UTF-8 |
 | Exec bit and modes, **push** | NTFS has no POSIX mode, and Go synthesizes 0666/0444. **Exclude mode from the change comparison on Windows** to avoid endless re-sends and clobbering remote `+x`. When a file already exists remotely, keep its remote mode: the tar entry gets the remote mode from the listing. New files get 0644, or 0755 when executable is inferred. Inference: the file is in a git work tree and the index mode is `100755` (one `git ls-files -s -z` per push, when `git` is available), else the content starts with `#!`. Directories get 0755. A read-only attribute maps to clearing `w` bits [A] |
-| Modes, **pull** | Ignore the POSIX mode, except that a mode without the owner `w` bit sets `FILE_ATTRIBUTE_READONLY` ([A], Q-9). Mode is excluded from the comparison |
+| Modes, **pull** | Ignore the POSIX mode, except that a mode without the owner `w` bit sets `FILE_ATTRIBUTE_READONLY` ([A]). Mode is excluded from the comparison |
 | mtime | Remote `%T@` has nanoseconds and NTFS stores 100 ns. Compare at **1 s granularity**, or 2 s on FAT/exFAT. Preserve fractional mtimes when writing where the filesystem supports them. |
 | Symlinks, **push** | `os.Lstat` and `Readlink`. A relative target is converted `\`→`/` and sent as a symlink. An absolute Windows target (`C:\…`, `\\…`) is meaningless remotely: warn and skip. Junctions and mount points (Go reports `ModeIrregular` since 1.23) and other reparse points such as AppExecLinks are not followed and are skipped with a warning. OneDrive and cloud-file placeholders: warn that reading hydrates them |
-| Symlinks, **pull** | Use `os.Symlink`. Go passes `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`, which works with Developer Mode or admin rights. Directory or file link type comes from the remote listing's type for the target (resolved within the tree when possible, else a file link). If creation fails with `ERROR_PRIVILEGE_NOT_HELD`, warn once and skip ([A], Q-9) |
+| Symlinks, **pull** | Use `os.Symlink`. Go passes `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`, which works with Developer Mode or admin rights. Directory or file link type comes from the remote listing's type for the target (resolved within the tree when possible, else a file link). If creation fails with `ERROR_PRIVILEGE_NOT_HELD`, warn once and skip ([A]) |
 | Hard links | Pull uses `--hard-dereference` (content copies). Push sends content only |
 | Line endings | **Never converted.** Byte-exact. The README warns about git `core.autocrlf` |
 | Excludes | Patterns use slash semantics on both sides. A pattern without `/` matches any path component's basename. A pattern with `/` matches relative to the transfer root. Excluding a directory excludes its subtree. Windows matching ignores case. |
@@ -423,7 +424,7 @@ Host my-box
 
 | Option | Pros | Cons |
 |---|---|---|
-| **A. `%USERPROFILE%\.bruny\config.json`, restricted DACL** (selected in PLAN.md Q-3) | Uses the same directory as the Windows CLI's OpenSSH files. Works from any shell | Plaintext at rest, protected by the ACL |
+| **A. `%USERPROFILE%\.bruny\config.json`, restricted DACL** (selected) | Uses the same directory as the Windows CLI's OpenSSH files. Works from any shell | Plaintext at rest, protected by the ACL |
 | B. `%APPDATA%\bruny\config.json` | Windows convention, roams | Roaming profiles would sync the key |
 | C. Credential Manager (`CredWriteW`, generic credential `bruny:{url}`) for the key, other settings in config.json | Encrypted at rest with the user's logon credentials | Not visible to WSL. Some enterprise policies block it. More code paths |
 | D. DPAPI-encrypted blob in config.json | Encrypted at rest, file stays portable on the same machine | Config no longer readable by other tools. Needs a migration path |
@@ -432,7 +433,7 @@ The Windows CLI implements option A. `BRUNY_CONFIG` selects the file and `BRUNY_
 
 ### 6.6 Packaging, distribution and self-update
 
-**Artifacts** [A]: `bruny-windows-amd64.exe` and `bruny-windows-arm64.exe`, following the upstream `bruny-{os}-{arch}` scheme, plus `.zip` copies for winget and scoop. A `SHA256SUMS` file uses the upstream two-space format. An embedded manifest declares `longPathAware`, `activeCodePage=UTF-8`, `supportedOS` Win10, and `asInvoker`. Version info resources come from `go-winres` or `goversioninfo`.
+**Artifacts** [A]: `bruny-windows-amd64.exe` and `bruny-windows-arm64.exe`, following the upstream `bruny-{os}-{arch}` scheme, plus `.zip` copies for winget and scoop. A `SHA256SUMS` file uses the upstream two-space format. An embedded manifest declares `longPathAware`, `activeCodePage=UTF-8`, `supportedOS` Win10, and `asInvoker`. The release build generates version resources with `go-winres`.
 
 **PowerShell installer** (`install.ps1`, used as `irm https://<host>/install.ps1 | iex`):
 - It works on Windows PowerShell 5.1 and PowerShell 7. It forces TLS 1.2 on 5.1 with `[Net.ServicePointManager]::SecurityProtocol`.
@@ -443,8 +444,8 @@ The Windows CLI implements option A. `BRUNY_CONFIG` selects the file and `BRUNY_
 - It prints `bruny version` and the next step (`bruny login`). It warns if a WSL `bruny` exists, because the two have different homes.
 
 **Package managers:**
-- winget: a `portable` installer type manifest (zip with nested exe or bare exe) PR'd to `microsoft/winget-pkgs` per release, automatable with `wingetcreate` in CI. Its `Commands: bruny` creates the shim.
-- scoop: our own bucket repo with `checkver` and `autoupdate` against GitHub Releases.
+- WinGet: the release workflow renders a portable installer manifest for submission to `microsoft/winget-pkgs`.
+- Scoop: the release workflow renders a bucket manifest with `checkver` and `autoupdate` against GitHub Releases.
 - Both are managed installs. `bruny update` detects them (the exe path under `\scoop\apps\` or `\WinGet\Packages\`, or the `WinGet\Links` shim) and prints `scoop update bruny` or `winget upgrade Bruny.Bruny` instead of replacing itself.
 
 **In-place self-update of a running .exe.** Windows cannot overwrite or delete a running image but can **rename** it:
@@ -454,49 +455,36 @@ The Windows CLI implements option A. `BRUNY_CONFIG` selects the file and `BRUNY_
 4. After a successful installation, record ownership of any retained backup. On startup, open the recorded backup without following reparse points or sharing writes or deletion. Delete it through that handle only if the regular file matches the recorded ID, size, and SHA-256.
 5. If the dir is not writable (e.g. Program Files), print the upstream-style message with the PowerShell installer one-liner.
 
-Update source: see Q-4. Either our GitHub Releases, or `{BRUNY_URL}/cli/` if Bruny agrees to host Windows binaries. This choice affects `update` code and the installer.
+Self-update uses this project’s GitHub Releases by default. Set `BRUNY_UPDATE_URL` to override the release asset directory. Bruny-hosted Windows binaries remain open (G-10).
 
-**SmartScreen and code signing.** Binaries fetched by `irm`/`Invoke-WebRequest` and by winget or scoop carry no Mark-of-the-Web, so they do not trigger SmartScreen when run from a terminal. A browser-downloaded `.exe` does. Unsigned Go binaries are also a frequent false-positive target for Defender heuristics. Recommendation: Authenticode-sign every release with **Azure Trusted Signing**, which is cheap, CI-friendly and builds reputation quickly, with RFC 3161 timestamping. Until then, publish SHA256SUMS and submit binaries to the Microsoft Defender portal on false positives (Q-5).
+**SmartScreen and code signing.** Binaries fetched by `irm`/`Invoke-WebRequest` and by winget or scoop carry no Mark-of-the-Web, so they do not trigger SmartScreen when run from a terminal. A browser-downloaded `.exe` does, and unsigned Go binaries are a frequent false-positive target for Defender heuristics. The release workflow applies Authenticode signatures with Azure Artifact Signing and verifies the timestamped signatures before publication. Release assets include SHA256SUMS. Signed release builds require a valid signature and matching publisher on downloaded updates. [Release and signing instructions](packaging/README.md)
 
 ---
 
-## 7. Gaps, ambiguities and questions for the Bruny founder
+## 7. Open questions for Bruny
 
-| ID | Gap | Impact | How to resolve |
+### Open
+
+| ID | Question | Why it matters | Current state |
 |---|---|---|---|
-| G-1 | Login: shape of `POST /v1/device/codes` (request, response, expiry), exact browser URL (`/device/auth?code=`?), and how the organization choice is made (CLI prompt vs. page). Is there a polling endpoint, or is pasting the key the only path? | `login` UX | Founder, or a live run against the API with a key |
-| G-2 | Undocumented REST endpoints: `/v1/me`, `/v1/links` (create, patch visibility and name, delete), `/v1/snapshots*`, `/vms/{id}/snapshot\|restore\|fork`, `POST /vms?wait=`, `Idempotency-Key`, pagination (`limit`, `cursor`, `next_cursor`). Are they public and stable? | host, snapshot, fork, restore, whoami | Founder (ask for docs or OpenAPI), then live verification |
-| G-3 | Size-class → plan mapping for `--size small` and the default plan. The docs example `small-6g` is not in today's catalogue | create | Founder |
-| G-4 | Sync: exclude-pattern grammar, mtime comparison precision, big-file threshold and chunk size, mode comparison rules, temp names. Is the remote-script contract stable across images? | push/pull correctness and compatibility | Founder, or a published sync spec |
-| G-5 | `X-Bruny-Command` base64 variant, and the header size limit that should trigger the message fallback | exec latency | Founder or live test |
-| G-6 | Does closing an exec WS kill the remote process (and with which signal)? Is there any way to send a signal or a TTY to exec? | Ctrl+C semantics | Founder and live test |
-| G-7 | Reconnect policy: should `attach`, `shell` and `--stdio` auto-reconnect on 4001 and 4002 (upstream has `retryMoved` for sync only)? | Robustness | Founder |
-| G-8 | Rate limits, `Retry-After`, the `503` retry budget | Client backoff | Founder |
-| G-9 | Enumerations: VM `status` and `desired_state`, operation status values, `paused_reason` | Display, waiting | Founder or live |
-| G-10 | Will Bruny host Windows binaries at `{origin}/cli/` (naming `bruny-windows-amd64.exe`?), so that `update` and `install.ps1` match upstream? | Distribution | Founder |
-| G-11 | Does `attach` auto-wake? Docs list ssh, exec, push and pull only | UX | Founder or live |
-| G-12 | `bruny ssh` exit status (shell WS has no exit frame) | Scripts | Founder |
-| G-13 | Exact `~/.bruny/ssh_config` block (HostName, StrictHostKeyChecking, ServerAliveInterval, …) and the known_hosts host-pattern format | OpenSSH parity | Founder, or inspect a config generated by the Linux CLI on a test account |
-| G-14 | `BRUNY_CONFIG`: file path or directory? `config.json` schema and versioning. Legacy path migration | Config parity | Founder |
-| G-15 | Licensing and trademark: may a third party publish a binary named `bruny` and use the brand? Does the founder prefer to upstream Windows support into the private repo instead (§0.1: only `winch_unix.go` is platform-specific)? | Project strategy | Founder (highest priority) |
-| G-16 | Snapshot, fork and restore are present in the binary but undocumented. Are they GA, beta, or plan-gated? | Scope | Founder |
+| G-15 | Licensing and trademark: may a third party publish a binary named `bruny` and use the brand? Does the founder prefer to upstream Windows support into the private repo instead (§0.1: only `winch_unix.go` is platform-specific)? | Project strategy | **Highest priority.** Awaiting Bruny’s licensing, naming, and upstreaming guidance. |
+| G-2 | Are `/v1/me`, `/v1/links`, `/v1/snapshots*`, `/vms/{id}/snapshots`, `/fork`, `/restore`, and `POST /vms?wait=` public and stable? Are `Idempotency-Key` and cursor pagination stable? | Machine creation, links, snapshots, fork, restore, and whoami | [L] Routes and observed shapes are recorded in §2.4. Cursor paging and idempotent replay remain unverified. |
+| G-6 | Does closing an exec WS kill the remote process (and with which signal)? Is there any way to send a signal or a TTY to exec? | Ctrl+C semantics | The server-side effect still needs a live WebSocket test with an API key and a running machine. |
+| G-7 | Reconnect policy: should `attach`, `shell` and `--stdio` auto-reconnect on 4001 and 4002 (upstream has `retryMoved` for sync only)? | Robustness | The upstream binary contains `retryMoved` for sync [B]. Reconnect behavior for these sessions awaits confirmation. |
+| G-8 | What rate limits apply, when is `Retry-After` sent, and what retry budget should clients use for `503`? | Client backoff | No `Retry-After` header was observed [L]. |
+| G-9 | Which status value marks a successful operation? | Display, waiting | [L] Known status values are listed in §2.4. The upstream success word is still unobserved. |
+| G-10 | Will Bruny host Windows binaries at `{origin}/cli/` (naming `bruny-windows-amd64.exe`?), so that `update` and `install.ps1` match upstream? | Distribution | Self-update currently defaults to this project’s GitHub Releases. |
+| G-16 | Snapshot, fork and restore are present in the binary but undocumented. Are they GA, beta, or plan-gated? | Scope | [L] Routes are live. Accounts without snapshot access receive `snapshots_off`. GA status remains open. |
 
-### 7.1 Gap status after live and parity verification
+### Resolved
 
-| ID | Status | Resolution / what is still needed |
+| ID | Source | Resolution |
 |---|---|---|
-| G-1 | **Resolved** [L] | §2.4 "Device login". `POST /device/codes` response field names still assumed (`code`, `expires_at`) |
-| G-2 | **Mostly resolved** [L] | All routes exist and shapes are recorded in §2.4. Stability is still a founder question. Cursor paging and Idempotency-Key replay were not exercisable |
-| G-3 | **Resolved** [L] | Rule locked in §2.4. Trial accounts cannot use `tiny-2g` (`402 trial_type`) |
-| G-4 | **Resolved** [P] | Basename globs match at any depth, a trailing `/` excludes the directory subtree, and `a/b.txt` is anchored. `**/x` matched `a/x` only in the test tree. Both clients compare mtimes at one-second granularity on the tested filesystem. Upstream writes whole seconds and recopies on a mode-only change. Windows preserves fractional mtimes and applies its Windows mode rules (§6.4). Upstream used tar at 98,566,144 bytes and chunks at 99,614,719 bytes. The exact cutoff is within that interval. Chunk size is 99,614,720 bytes. Upstream stages pushes as `.<file>.<8hex>.bruny-part`, writes with `dd seek=`, and sets mode and mtime before renaming. The tested pull and deletion commands use the tools in §4.4. |
-| G-5 | **Resolved** [P] | `X-Bruny-Command` uses standard padded base64 through 4,096 raw bytes. Larger commands use the first text frame (§3.1). |
-| G-6 | Open | Needs an API key and a running machine (WS) |
-| G-7, G-8 | Open | No `Retry-After` was seen on any response. Founder |
-| G-9 | **Mostly resolved** [L] | §2.4 enums. The operation success word is not yet observed |
-| G-10 | Open | Founder |
-| G-11 | **Resolved** [P] | Official `attach` exits 1 on a 409 from the attach endpoint without calling wake. Windows adds auto-wake and `attach --no-wake` (§1.3). |
-| G-12 | **Resolved** [P] | For `ssh` and `attach`, close 4000 exits 0 and close 4003 or another abnormal close exits 1. Official `ssh` prints `Connection to <vm> closed.` on 4000 and `bruny: <vm>: <message>` on abnormal close. Windows `ssh` exits silently on 4000 and reports the pause reason on 4003. |
-| G-13 | **Resolved** [P] | §5 lists the seven upstream Host directives and the Include separator. The upstream backup and `known_hosts` use mode `0600`. A host key line is `<name> ssh-ed25519 <key>`. Upstream writes the public key file with mode `0644`. |
-| G-14 | **Resolved** [P] | `BRUNY_CONFIG` names a file. Linux defaults to `$XDG_CONFIG_HOME/bruny/config.json` or `~/.config/bruny/config.json` and can read `~/.config/attabox/config.json` in place. The Linux file contains `url` and `api_key` at mode `0600`. Linux logout deletes the file. Windows uses `%USERPROFILE%\.bruny\config.json` per PLAN.md Q-3. |
-| G-15 | Open (highest priority) | Founder |
-| G-16 | **Live** [L] | Routes are served and feature-gated per account by `snapshots_off`; GA status still a founder question |
+| G-1 | [L] | §2.4 "Device login". `POST /device/codes` response field names still assumed (`code`, `expires_at`) |
+| G-3 | [L] | Rule locked in §2.4. Trial accounts cannot use `tiny-2g` (`402 trial_type`) |
+| G-4 | [P] | Basename globs match at any depth, a trailing `/` excludes the directory subtree, and `a/b.txt` is anchored. `**/x` matched `a/x` only in the test tree. Both clients compare mtimes at one-second granularity on the tested filesystem. Upstream writes whole seconds and recopies on a mode-only change. Windows preserves fractional mtimes and applies its Windows mode rules (§6.4). Upstream used tar at 98,566,144 bytes and chunks at 99,614,719 bytes. The exact cutoff is within that interval. Chunk size is 99,614,720 bytes. Upstream stages pushes as `.<file>.<8hex>.bruny-part`, writes with `dd seek=`, and sets mode and mtime before renaming. The tested pull and deletion commands use the tools in §4.4. |
+| G-5 | [P] | `X-Bruny-Command` uses standard padded base64 through 4,096 raw bytes. Larger commands use the first text frame (§3.1). |
+| G-11 | [P] | Official `attach` exits 1 on a 409 from the attach endpoint without calling wake. Windows adds auto-wake and `attach --no-wake` (§1.3). |
+| G-12 | [P] | For `ssh` and `attach`, close 4000 exits 0 and close 4003 or another abnormal close exits 1. Official `ssh` prints `Connection to <vm> closed.` on 4000 and `bruny: <vm>: <message>` on abnormal close. Windows `ssh` exits silently on 4000 and reports the pause reason on 4003. |
+| G-13 | [P] | §5 lists the seven upstream Host directives and the Include separator. The upstream backup and `known_hosts` use mode `0600`. A host key line is `<name> ssh-ed25519 <key>`. Upstream writes the public key file with mode `0644`. |
+| G-14 | [P] | `BRUNY_CONFIG` names a file. Linux defaults to `$XDG_CONFIG_HOME/bruny/config.json` or `~/.config/bruny/config.json` and can read `~/.config/attabox/config.json` in place. The Linux file contains `url` and `api_key` at mode `0600`. Linux logout deletes the file. Windows uses `%USERPROFILE%\.bruny\config.json`. |

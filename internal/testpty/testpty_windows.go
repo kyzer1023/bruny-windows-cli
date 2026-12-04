@@ -1,7 +1,7 @@
 //go:build windows
 
 // Package testpty runs programs inside a real Windows pseudoconsole
-// (CreatePseudoConsole) for the T3a tests (PLAN §3.1): it writes keystrokes
+// (CreatePseudoConsole) for the T3a tests: it writes keystrokes
 // as a terminal would, collects the rendered output, resizes the console,
 // and closes it.
 package testpty

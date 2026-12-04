@@ -4,7 +4,7 @@ Run Bruny cloud machines from Windows without WSL. The client targets Windows 10
 
 ## Install
 
-As of December 4, 2026, this project had no published Windows release. Until a release is available, build from source if you have repository access. The upstream release index currently lists macOS and Linux binaries. [Upstream release checksums](https://app.bruny.dev/cli/SHA256SUMS)
+No Windows release is published yet, so build from source. The upstream Bruny CLI ships macOS and Linux binaries only. [Upstream release checksums](https://app.bruny.dev/cli/SHA256SUMS)
 
 ### Build from source
 
@@ -181,13 +181,40 @@ Use Go 1.26.11 natively on Windows. Run `gofmt -l .`, `go vet ./...`, and `go te
 | T0 | Formatting and static checks. CI runs `gofmt` and `go vet` on both Windows architectures, with `staticcheck` and `govulncheck` on x64. |
 | T1 | Unit and regression tests for commands, Windows paths and permissions, argument quoting, SSH config, and the sync plan. |
 | T2 | Fake Bruny REST and WebSocket service tests. These run without a live account. |
-| T3 | ConPTY terminal tests, OpenSSH tests with Windows OpenSSH and Git for Windows, and sync tests with Git for Windows Bash. The opt-in Windows-to-Linux sync test requires a Linux SSH target. [T3d setup](PLAN.md#run-the-t3d-ssh-test) |
+| T3 | ConPTY terminal tests, OpenSSH tests with Windows OpenSSH and Git for Windows, and sync tests with Git for Windows Bash. The opt-in Windows-to-Linux sync test requires a Linux SSH target. [Run the Windows-to-Linux sync test](#run-the-windows-to-linux-sync-test) |
 | T4 | Installer, update, and release-gate tests. Have both Windows PowerShell 5.1 and PowerShell 7 available so both installer cases and the PowerShell 7 release gates run. |
-| T5 | Live smoke testing with a Bruny test account that can create a machine. The live checklist also covers Windows terminal hosts and VS Code Remote - SSH. [Live smoke-test plan](PLAN.md#5-live-smoke-test-plan-toolssmokeps1) |
+| T5 | Live smoke testing with a Bruny test account that can create a machine. The live checklist also covers Windows terminal hosts and VS Code Remote - SSH. [Run the live smoke test](#run-the-live-smoke-test) |
 
-With a test key in `BRUNY_API_KEY`, run `./tools/smoke.ps1 -BrunyExe .\bruny.exe` for T5. The script creates and cleans up a disposable machine. Pass `-Region` and `-Plan` if your test account uses a different region or plan. Pass `-IncludeSnapshots` to exercise snapshots, forks, and restore on an account with snapshot access. [Smoke script](tools/smoke.ps1)
+### Run the Windows-to-Linux sync test
 
-Run heavy Linux validation on BoxCompute. Stop or delete the VM when the run finishes. [Repository development policy](AGENTS.md)
+Enable Windows Developer Mode or run with permission to create symlinks. Use a case-insensitive Windows temp directory with at least 5 GiB free.
+
+Configure an OpenSSH host alias for a disposable Linux VM. The VM needs a POSIX login shell, GNU coreutils, findutils, tar, gzip, and `flock`. Pin the VM's host key in the known hosts file and configure noninteractive authentication. The remote temp directory needs at least 3 GiB free. It defaults to `/tmp`. If needed, override it with an existing, writable absolute POSIX directory.
+
+```powershell
+$env:BRUNY_T3D_SSH = 'bruny-t3d'
+$env:BRUNY_T3D_SSH_CONFIG = 'C:\path\to\ssh_config'  # Optional. Uses the default OpenSSH config if unset.
+$env:BRUNY_T3D_TMPDIR = '/workspace'  # Optional. Defaults to /tmp.
+go test -count=1 -v ./internal/sync -run '^TestSyncT3dWindowsToLinuxSSH$'
+```
+
+The test uses strict host key checking and removes the remote directory it creates.
+
+### Run the live smoke test
+
+Build `bruny.exe` and put your test account key in `BRUNY_API_KEY`. Run from Windows with Go on PATH, Git for Windows, Windows OpenSSH, curl, and permission to create symlinks. [Smoke script](tools/smoke.ps1)
+
+```powershell
+.\tools\smoke.ps1 -BrunyExe .\bruny.exe
+```
+
+The script creates and cleans up a disposable machine. It checks account and machine commands, exec and binary pipes, sync and interrupted transfer recovery, OpenSSH, public links, pause and auto-wake, and ConPTY terminal sessions. It defaults to `tiny-2g` in `kul1`. Use `-Plan` and `-Region` to select a plan and region your account can use. Use `-IncludeSnapshots` on an account with snapshot access to test snapshots, forks, and restore. Use `-SkipSSH` or `-SkipConPTY` for a partial run. Machine time and snapshots may incur charges.
+
+For each release, connect with VS Code Remote - SSH, check rendering in Windows Terminal, conhost, and the VS Code terminal, and close the window mid-attach to verify the session can be resumed in a new tab.
+
+### Status
+
+Before v1.0, run the live smoke test on Windows 10 and 11 on x64 and Arm64, and complete the manual terminal and VS Code checks. Configure Azure Artifact Signing and the GitHub tag ruleset, then verify signed installs and self-updates on clean Windows hosts.
 
 ### Release prerequisites
 

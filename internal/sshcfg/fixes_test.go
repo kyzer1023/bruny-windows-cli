@@ -31,7 +31,7 @@ func includeTestPaths(t *testing.T) Paths {
 	return pathsWith(home, home, "")
 }
 
-// Regression (review #6): an Include counts only when it resolves to this
+// Regression: an Include counts only when it resolves to this
 // home's ~/.bruny/ssh_config for every client, not merely ends like it.
 func TestIncludeMatcher(t *testing.T) {
 	p := includeTestPaths(t)
@@ -47,7 +47,7 @@ func TestIncludeMatcher(t *testing.T) {
 		{"~/.bruny/../.bruny/ssh_config", true},
 		{"../.bruny/ssh_config", true}, // relative to ~/.ssh
 		// C:/... is Win32-OpenSSH only: Git for Windows ssh reads it as a
-		// relative path (review #4).
+		// relative path.
 		{abs, runtime.GOOS != "windows"},
 		{"~/.bruny/ssh_*", true},
 		{"~/.bruny/ssh_conf?g", true},
@@ -78,9 +78,8 @@ func TestIncludeMatcher(t *testing.T) {
 	}{
 		// Redirected USERPROFILE, $HOME unset: "~" is the profile folder.
 		{"redirected", pathsWith(p.Home, profile, ""), false},
-		// Redirected, with $HOME set to it: "~" is Home only while HOME is
-		// set; "ssh -F" without HOME resolves it to the profile (final
-		// review #2), so it does not count.
+		// With redirected USERPROFILE, "ssh -F" without HOME resolves "~"
+		// to the profile folder, so the Include does not count.
 		{"redirected HOME=home", pathsWith(p.Home, profile, p.Home), false},
 		// Not redirected, but $HOME points elsewhere.
 		{"HOME elsewhere", pathsWith(p.Home, p.Home, profile), false},
@@ -109,7 +108,7 @@ func TestIncludeMatcher(t *testing.T) {
 	}
 }
 
-// Regression (review #6): glob characters in the home path would turn
+// Regression: glob characters in the home path would turn
 // the generated Include into a pattern; they are refused.
 func TestIncludeLineRejectsGlob(t *testing.T) {
 	for _, ref := range []string{"~/../J*ne", "~/../J?ne", "~/../J[a]ne", "~/../Jane]"} {
@@ -123,7 +122,7 @@ func TestIncludeLineRejectsGlob(t *testing.T) {
 	}
 }
 
-// Regression (review #7): an existing but empty ~/.ssh/config is backed
+// Regression: an existing but empty ~/.ssh/config is backed
 // up too, and an existing backup is never replaced.
 func TestEnsureIncludeBacksUpEmptyConfig(t *testing.T) {
 	p := testHome(t)
@@ -162,7 +161,7 @@ func TestEnsureIncludeBacksUpEmptyConfig(t *testing.T) {
 	}
 }
 
-// Regression (review #5): a USERPROFILE that is not the profile folder is
+// Regression: a USERPROFILE that is not the profile folder is
 // explained, with the -F option ssh needs.
 func TestRedirectNote(t *testing.T) {
 	p := includeTestPaths(t)
@@ -190,7 +189,7 @@ func TestRedirectNote(t *testing.T) {
 	}
 }
 
-// Regression (review #4): installed keys are tracked by machine id and
+// Regression: installed keys are tracked by machine id and
 // key fingerprint.
 func TestInstalledState(t *testing.T) {
 	p := testHome(t)
@@ -251,7 +250,7 @@ func TestInstalledState(t *testing.T) {
 	}
 }
 
-// Regression (review #2): Apply commits ssh_config, known_hosts and the
+// Regression: Apply commits ssh_config, known_hosts and the
 // installed-key state together, and leaves unchanged files alone.
 func TestApplyCommitsTogether(t *testing.T) {
 	p := testHome(t)
@@ -344,7 +343,7 @@ func TestHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-// Regression (reviews #1, #3): processes that set up the same home at the
+// Regression: processes that set up the same home at the
 // same time agree on one key (exactly one creates it, and every .pub
 // matches it), and no process loses another's ssh_config, known_hosts or
 // installed-key entries.
@@ -431,7 +430,7 @@ func TestConcurrentProcesses(t *testing.T) {
 	}
 }
 
-// Regression (review #12): VS Code's remote.SSH.path is read from its JSONC
+// Regression: VS Code's remote.SSH.path is read from its JSONC
 // settings file.
 func TestVSCodeSSHPath(t *testing.T) {
 	dir := t.TempDir()
@@ -468,7 +467,7 @@ func TestVSCodeSSHPath(t *testing.T) {
 	}
 }
 
-// Regression (review #12): DiscoverClients lists VS Code's configured
+// Regression: DiscoverClients lists VS Code's configured
 // client from an injected settings location, and flags a missing one.
 func TestDiscoverClientsVSCode(t *testing.T) {
 	base := t.TempDir()
@@ -520,7 +519,7 @@ func TestDiscoverClientsVSCode(t *testing.T) {
 		t.Fatal("VS Code client not listed")
 		return nil
 	}
-	// Regression (review #12 re-review): a file that exists but is not a
+	// Regression: a file that exists but is not a
 	// working OpenSSH client is unusable, not just "present".
 	dummy := filepath.Join(base, "ssh.exe")
 	if err := os.WriteFile(dummy, []byte("not a program"), 0o600); err != nil {
@@ -546,7 +545,7 @@ func TestDiscoverClientsVSCode(t *testing.T) {
 
 func fileExists(p string) bool { fi, err := os.Stat(p); return err == nil && !fi.IsDir() }
 
-// Regression (final review #1): if a write fails partway through Apply,
+// Regression: if a write fails partway through Apply,
 // the files already written are restored (or removed if Apply created
 // them), so the three files never disagree.
 func TestApplyRollsBackOnFailure(t *testing.T) {
@@ -608,7 +607,7 @@ func TestApplyRollsBackOnFailure(t *testing.T) {
 	}
 }
 
-// Regression (final review #2): with a redirected home, an existing
+// Regression: with a redirected home, an existing
 // "Include ~/.bruny/ssh_config" does not stand in for bruny's line even
 // while $HOME points at that home: "ssh -F" without HOME resolves "~" to
 // the profile folder.
@@ -632,7 +631,7 @@ func TestRedirectedTildeIncludeNotEnough(t *testing.T) {
 	}
 }
 
-// Regression (final review #3): a wildcard never matches the leading "."
+// Regression: a wildcard never matches the leading "."
 // of a path component (OpenSSH's glob; verified for both Windows clients).
 func TestIncludeGlobSkipsDotComponents(t *testing.T) {
 	m := includeTestPaths(t).IncludeMatcher()
@@ -645,7 +644,7 @@ func TestIncludeGlobSkipsDotComponents(t *testing.T) {
 		{"~/[.]bruny/ssh_config", false},
 		{"~/.b*/ssh_config", true},
 		{"~/.bruny/*", true},
-		// Final review: a wildcard component before ".." is never
+		// A wildcard component before ".." is never
 		// collapsed into a match by Clean.
 		{"~/[.]bruny/../.bruny/ssh_config", false},
 		{"~/*/../.bruny/ssh_config", false},
@@ -670,7 +669,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// Regression (final review #5): only a real version banner makes a client
+// Regression: only a real version banner makes a client
 // usable; a zero-exit "OpenSSH unavailable" does not.
 func TestClientVersionBanner(t *testing.T) {
 	for _, c := range []struct {
@@ -691,7 +690,7 @@ func TestClientVersionBanner(t *testing.T) {
 	}
 }
 
-// Final review: ~/[.]bruny/../.bruny/ssh_config reaches no client.
+// Regression: ~/[.]bruny/../.bruny/ssh_config reaches no client.
 func TestIncludeWildcardBeforeDotDot(t *testing.T) {
 	if got := includeTestPaths(t).IncludeMatcher()("~/[.]bruny/../.bruny/ssh_config"); got != 0 {
 		t.Fatalf("matched clients %b, want none", got)

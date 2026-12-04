@@ -1,4 +1,4 @@
-// Package testssh holds the T3b integration tests (PLAN §3.1): the real
+// Package testssh holds the T3b integration tests: the real
 // bruny.exe, installed under a path with spaces and non-ASCII characters,
 // writes the OpenSSH setup with "bruny ssh-config", and the real
 // Win32-OpenSSH and Git for Windows ssh/scp clients connect through

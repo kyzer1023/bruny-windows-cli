@@ -119,7 +119,7 @@ func TestSaveCreatesPrivateDir(t *testing.T) {
 	}
 }
 
-// Regression (review): "API_KEY" used to fill APIKey case-insensitively and
+// Regression: "API_KEY" used to fill APIKey case-insensitively and
 // also survive as an unknown key, so logout could not remove the secret.
 func TestCaseVariantKeysDoNotSurviveLogout(t *testing.T) {
 	dir := t.TempDir()
@@ -151,7 +151,7 @@ func TestCaseVariantKeysDoNotSurviveLogout(t *testing.T) {
 	}
 }
 
-// Regression (re-review #2): "apiKey" (and other separator/case spellings)
+// Regression: "apiKey" (and other separator/case spellings)
 // is a dropped credential alias, so a rewrite removes it; unrelated
 // unknown keys survive.
 func TestAPIKeySpellingsAreDroppedAliases(t *testing.T) {
@@ -175,7 +175,7 @@ func TestAPIKeySpellingsAreDroppedAliases(t *testing.T) {
 	}
 }
 
-// Regression (re-review #5): a config over 1 MiB is an error, never read
+// Regression: a config over 1 MiB is an error, never read
 // as a truncated and so empty (signed-out) file.
 func TestOversizedConfigIsAnError(t *testing.T) {
 	p := filepath.Join(t.TempDir(), ".bruny", "config.json")
@@ -193,7 +193,7 @@ func TestOversizedConfigIsAnError(t *testing.T) {
 	}
 }
 
-// Regression (final review #2): Save never writes a file Load would
+// Regression: Save never writes a file Load would
 // refuse. A compact config under 1 MiB that grows past it when re-indented
 // fails with ErrTooLarge and leaves the existing file untouched.
 func TestSaveRefusesOversizedOutputAndKeepsFile(t *testing.T) {

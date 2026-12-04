@@ -123,7 +123,7 @@ func clients(t *testing.T) []client {
 // set to the same home when setHome is true and left unset otherwise: with
 // -F, both clients expand "~" in Include through $HOME when it is set and
 // through the profile folder when not, so bruny's Include must not depend
-// on it (review #3).
+// on it.
 func env(home, url string, setHome bool) []string {
 	var out []string
 	for _, kv := range os.Environ() {

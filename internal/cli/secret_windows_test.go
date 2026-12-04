@@ -22,7 +22,7 @@ import (
 
 const secretChildEnv = "BRUNY_TEST_SECRET_CHILD"
 
-// Regression (re-review #4): Ctrl+C at the "API key:" prompt, through the
+// Regression: Ctrl+C at the "API key:" prompt, through the
 // real Windows console input path, exits 130 and leaves the console mode
 // (echo included) exactly as it was. The test re-runs itself in a child
 // process with its own hidden console; the child runs "bruny login" on

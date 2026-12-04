@@ -515,7 +515,7 @@ func TestInstallKeyScriptInShell(t *testing.T) {
 	if b, _ := os.ReadFile(ak); string(b) != restricted+"\n" {
 		t.Fatalf("duplicated: %q", b)
 	}
-	// Regression (review #11): leading options with quotes and commas, as
+	// Regression: leading options with quotes and commas, as
 	// in restrict,command="...": still found, nothing added.
 	optioned := `restrict,command="echo a b",no-pty ` + strings.TrimSuffix(other, " bruny") + " laptop"
 	if err := os.WriteFile(ak, []byte(optioned+"\n"), 0o600); err != nil {
@@ -527,7 +527,7 @@ func TestInstallKeyScriptInShell(t *testing.T) {
 	if b, _ := os.ReadFile(ak); string(b) != optioned+"\n" {
 		t.Fatalf("duplicated after options: %q", b)
 	}
-	// Regression (review #11): a commented-out copy does not count; the key
+	// Regression: a commented-out copy does not count; the key
 	// is added on an active line.
 	for _, commented := range []string{"# " + kl, "#" + kl, "  # " + kl} {
 		if err := os.WriteFile(ak, []byte(commented+"\n"), 0o600); err != nil {
@@ -540,7 +540,7 @@ func TestInstallKeyScriptInShell(t *testing.T) {
 			t.Fatalf("commented %q: authorized_keys %q", commented, b)
 		}
 	}
-	// Regression (review #11 re-review): another key whose comment holds
+	// Regression: another key whose comment holds
 	// the exact "type blob" pair does not count; the key is appended.
 	inComment := strings.TrimSuffix(other, " bruny") + " was " + strings.TrimSuffix(kl, " bruny")
 	if err := os.WriteFile(ak, []byte(inComment+"\n"), 0o600); err != nil {
@@ -563,7 +563,7 @@ func TestInstallKeyScriptInShell(t *testing.T) {
 	if b, _ := os.ReadFile(ak); string(b) != opts+"\n"+kl+"\n" {
 		t.Fatalf("pair in a comment after options: authorized_keys %q", b)
 	}
-	// Regression (review #4, final): only \" is an escape, as in OpenSSH's
+	// Regression: only \" is an escape, as in OpenSSH's
 	// sshkey_advance_past_options. In command="foo\\" the second backslash
 	// escapes the quote, the quoted string never closes, and the line holds
 	// no key (ssh-keygen -l agrees: no key found), so sshd would not accept
