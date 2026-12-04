@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -26,12 +27,29 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           # setup-go reads go.mod's "go" line (1.26.0), not "toolchain";
           # pin the verified toolchain explicitly.
           go-version: "1.26.11"
           cache: true
+      - name: Confirm native Windows runner and Go toolchain
+        shell: pwsh
+        env:
+          EXPECTED_GOARCH: ${{ matrix.arch }}
+          EXPECTED_RUNNER_ARCH: ${{ matrix.arch == 'amd64' && 'X64' || 'ARM64' }}
+        run: |
+          $hostArch = go env GOHOSTARCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $targetArch = go env GOARCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:RUNNER_ARCH -ne $env:EXPECTED_RUNNER_ARCH -or
+              $hostArch -ne $env:EXPECTED_GOARCH -or $targetArch -ne $env:EXPECTED_GOARCH) {
+            throw "Expected native $env:EXPECTED_GOARCH Go, found runner $env:RUNNER_ARCH and Go $hostArch targeting $targetArch."
+          }
       - name: T0 gofmt
         shell: bash
         run: |
@@ -54,7 +72,8 @@ jobs:
       - name: T0 govulncheck
         if: matrix.arch == 'amd64'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      - name: T1/T2 tests (unit, DACL, fakebruny)
+      # The T4 Go tests run the installer under PowerShell 5.1 and 7.
+      - name: T1–T4 Windows tests
         run: go test -count=1 ./...
       # The race detector needs cgo and a C compiler. CGO_ENABLED stays 0 for
       # every other step and for the shipped binaries; only this step turns it on.
@@ -69,7 +88,7 @@ jobs:
           choco install mingw --no-progress -y
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           'C:\ProgramData\mingw64\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: T1/T2 tests with -race (windows amd64)
+      - name: T1–T4 tests with -race (windows amd64)
         if: matrix.arch == 'amd64'
         env:
           CGO_ENABLED: "1"
@@ -93,6 +112,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           # setup-go reads go.mod's "go" line (1.26.0), not "toolchain";

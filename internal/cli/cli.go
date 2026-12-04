@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 
@@ -122,13 +121,9 @@ func init() {
 		{name: "fork", summary: "make machines from a machine or snapshot", usage: "fork MACHINE|SNAPSHOT [--machine|--snapshot] [--name NAME] [--count N] [--no-wait] [--json]", run: cmdFork},
 		{name: "restore", summary: "restore a machine from a snapshot", usage: "restore MACHINE [SNAPSHOT] [--no-undo] [--yes|-y] [--no-wait] [--json]", run: cmdRestore},
 		{name: "version", summary: "print the version", usage: "version", run: cmdVersion},
+		{name: "update", summary: "check for or install a Bruny release", usage: "update [--check] [--force]", run: cmdUpdate},
 		{name: "help", summary: "show help for a command", usage: "help [COMMAND [SUBCOMMAND]]", run: cmdHelp},
 	}
-}
-
-// notYet lists upstream commands that later phases add (PLAN §4).
-var notYet = map[string]string{
-	"update": "P7",
 }
 
 func lookup(name string) *command {
@@ -162,10 +157,6 @@ func Main(ctx context.Context, args []string, io *IO) int {
 	}
 	c := lookup(name)
 	if c == nil {
-		if phase, ok := notYet[name]; ok {
-			fmt.Fprintf(io.Stderr, "bruny: %q is not in this build of bruny for Windows yet (planned for %s)\n", name, phase)
-			return ExitError
-		}
 		fmt.Fprintf(io.Stderr, "bruny: unknown command %q. \"bruny help\" lists the commands\n", name)
 		return ExitUsage
 	}
@@ -247,14 +238,8 @@ func printUsage(w io.Writer) {
 		}
 		fmt.Fprintf(w, "  %-18s %s\n", name, c.summary)
 	}
-	var later []string
-	for k := range notYet {
-		later = append(later, k)
-	}
-	sort.Strings(later)
-	fmt.Fprintf(w, "\nComing in later versions: %s\n", strings.Join(later, ", "))
 	fmt.Fprintln(w, "\nRun \"bruny <command> -h\" for a command's options.")
-	fmt.Fprintln(w, "Environment: BRUNY_API_KEY, BRUNY_URL, BRUNY_CONFIG, NO_COLOR.")
+	fmt.Fprintln(w, "Environment: BRUNY_API_KEY, BRUNY_URL, BRUNY_CONFIG, BRUNY_UPDATE_URL, NO_COLOR.")
 }
 
 // newFlags makes a FlagSet whose -h output is the command's usage.

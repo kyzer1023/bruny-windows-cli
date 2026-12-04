@@ -9,6 +9,7 @@ import (
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/cli"
 	"github.com/kyzer1023/bruny-windows-cli/internal/console"
+	"github.com/kyzer1023/bruny-windows-cli/internal/update"
 	"github.com/kyzer1023/bruny-windows-cli/internal/wsproto"
 )
 
@@ -16,6 +17,7 @@ import (
 var version = ""
 
 func main() {
+	update.Cleanup()
 	if version != "" {
 		cli.Version = version
 	}

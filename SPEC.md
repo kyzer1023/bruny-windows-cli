@@ -435,10 +435,10 @@ Recommendation: A by default, with a `"credential_store":"wincred"` opt-in for C
 - Both are managed installs. `bruny update` detects them (the exe path under `\scoop\apps\` or `\WinGet\Packages\`, or the `WinGet\Links` shim) and prints `scoop update bruny` or `winget upgrade Bruny.Bruny` instead of replacing itself.
 
 **In-place self-update of a running .exe.** Windows cannot overwrite or delete a running image but can **rename** it:
-1. Resolve `exe := os.Executable()` and `EvalSymlinks`. Download to `exe.dir\.bruny-update-<rand>.exe` and verify SHA-256 against the release `SHA256SUMS`, and the Authenticode signature too once releases are signed.
-2. `MoveFileExW(exe, exe+".old", MOVEFILE_REPLACE_EXISTING)`. Delete any stale `.old` first; it may fail if an older process is still running, so then use a unique name `.old-<pid>`.
-3. `MoveFileExW(tmp, exe, MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)`. If this fails, roll back by renaming `.old` to `exe`.
-4. On every start, delete any `bruny.exe.old*` siblings, ignoring errors.
+1. Resolve the executable path and stage the download in its directory. Hold the staging handle with `FILE_SHARE_READ` through SHA-256 verification, Authenticode publisher verification for signed updates, and publication.
+2. Record the original executable's file ID, byte size, and SHA-256 from its open handle. Rename it to a unique backup in the same directory.
+3. Rename the verified staging file by handle into the vacant executable path. All renames require a vacant destination. If publication fails, restore the backup when the path is free. If another file occupies the path, preserve both files and report the backup location.
+4. After a successful installation, record ownership of any retained backup. On startup, open the recorded backup without following reparse points or sharing writes or deletion. Delete it through that handle only if the regular file matches the recorded ID, size, and SHA-256.
 5. If the dir is not writable (e.g. Program Files), print the upstream-style message with the PowerShell installer one-liner.
 
 Update source: see Q-4. Either our GitHub Releases, or `{BRUNY_URL}/cli/` if Bruny agrees to host Windows binaries. This choice affects `update` code and the installer.

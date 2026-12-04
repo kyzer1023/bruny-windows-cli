@@ -1,0 +1,35 @@
+{
+    "version": "{{VERSION}}",
+    "description": "Native Windows command-line client for Bruny",
+    "homepage": "https://github.com/{{REPOSITORY}}",
+    "license": "Unknown",
+    "architecture": {
+        "64bit": {
+            "url": "{{RELEASE_URL}}/bruny-windows-amd64.zip",
+            "hash": "{{AMD64_SHA256}}"
+        },
+        "arm64": {
+            "url": "{{RELEASE_URL}}/bruny-windows-arm64.zip",
+            "hash": "{{ARM64_SHA256}}"
+        }
+    },
+    "bin": "bruny.exe",
+    "checkver": {
+        "url": "https://api.github.com/repos/{{REPOSITORY}}/releases/latest",
+        "jsonpath": "$.tag_name",
+        "regex": "^v(.+)$"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/{{REPOSITORY}}/releases/download/v$version/bruny-windows-amd64.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/{{REPOSITORY}}/releases/download/v$version/bruny-windows-arm64.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
+    }
+}

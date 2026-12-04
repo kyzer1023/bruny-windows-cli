@@ -1,0 +1,42 @@
+version: 2
+project_name: bruny
+
+snapshot:
+  version_template: '0.0.0-dev.snapshot-{{ .ShortCommit }}'
+
+before:
+  hooks:
+    - pwsh -NoProfile -NonInteractive -File packaging/generate-resources.ps1 "v{{ .Version }}"
+
+builds:
+  - id: bruny
+    main: ./cmd/bruny
+    binary: bruny
+    env: [CGO_ENABLED=0]
+    goos: [windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - '-s -w -X main.version=v{{ .Version }}{{ if not .IsSnapshot }} -X github.com/kyzer1023/bruny-windows-cli/internal/update.requireUpdateSignature=true{{ end }}'
+    hooks:
+      post:
+        - 'pwsh -NoProfile -NonInteractive -File packaging/sign.ps1 "{{ .Path }}" -Mode {{ if .IsSnapshot }}Snapshot{{ else }}Release{{ end }}'
+
+archives:
+  - id: windows-zip
+    formats: [zip]
+    name_template: 'bruny-windows-{{ .Arch }}'
+    files: [README.md]
+  - id: windows-exe
+    formats: [binary]
+    name_template: 'bruny-windows-{{ .Arch }}'
+
+checksum:
+  name_template: SHA256SUMS
+
+changelog:
+  disable: true
+
+# The tag workflow publishes after generating and staging the package manifests.
+release:
+  disable: true

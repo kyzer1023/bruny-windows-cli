@@ -17,7 +17,27 @@ import (
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
 	"github.com/kyzer1023/bruny-windows-cli/internal/config"
+	"github.com/kyzer1023/bruny-windows-cli/internal/update"
 )
+
+func cmdUpdate(ctx context.Context, e *env, args []string) error {
+	fs := newFlags("update")
+	check := fs.Bool("check", false, "report the available version without installing it")
+	force := fs.Bool("force", false, "allow updating a development build or reinstalling the release")
+	pos, err := parse(e, "update", fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return usagef("update", "update takes no positional arguments")
+	}
+	msg, err := update.Run(ctx, Version, e.io.Getenv("BRUNY_UPDATE_URL"), *check, *force)
+	if err != nil {
+		return err
+	}
+	e.outf("%s\n", msg)
+	return nil
+}
 
 func cmdVersion(ctx context.Context, e *env, args []string) error {
 	fs := newFlags("version")

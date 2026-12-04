@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: Bruny.Bruny
+PackageVersion: '{{VERSION}}'
+PackageLocale: en-US
+Publisher: kyzer1023
+PackageName: Bruny CLI for Windows
+PackageUrl: https://github.com/{{REPOSITORY}}
+License: Unknown
+ShortDescription: Native Windows command-line client for Bruny
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

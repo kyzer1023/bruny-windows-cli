@@ -23,6 +23,21 @@ Official Bruny CLI releases currently ship only for macOS (`darwin`) and Linux (
 - `fork` creates machines from a machine or snapshot. `create NAME --from SNAPSHOT` creates one machine. `restore MACHINE [SNAPSHOT]` restores in place and requests an undo snapshot by default.
 - Self-update & version: `update`, `version`
 
+## Install and update on Windows
+
+For a published release, run this in PowerShell:
+
+```powershell
+irm https://github.com/kyzer1023/bruny-windows-cli/releases/latest/download/install.ps1 | iex
+bruny login
+```
+
+The installer verifies the public release's SHA-256 checksum and Authenticode signature, then adds `%LOCALAPPDATA%\Programs\bruny` to your user PATH. Set `BRUNY_INSTALL_DIR` before installing to choose another directory. Choose a path without a literal percent sign so Windows can store it in the expandable user PATH.
+
+Run `bruny update --check` to see the available version or `bruny update` to install it. Development builds require `--force`. For a managed installation, use `scoop update bruny` or `winget upgrade Bruny.Bruny`.
+
+To use another release source, set `BRUNY_DOWNLOAD_BASE` for the installer and `BRUNY_UPDATE_URL` for the CLI. Give each the full HTTPS directory URL containing the release files, such as an upstream server's `/cli/` directory. Redirects must stay on that origin. On `https://github.com`, the release paths `/<owner>/<repo>/releases/latest/download` and `/<owner>/<repo>/releases/download/<tag>` can also redirect to GitHub's release-asset hosts. Signed installations verify that the replacement has the same publisher.
+
 ## File sync
 
 `bruny push NAME PATH [TO]` copies a local file or directory into a directory on the machine. `bruny pull NAME PATH [TO]` copies in the opposite direction. The default destination is the machine's home directory for a push and the current local directory for a pull. A trailing slash on the source copies the directory's contents.
