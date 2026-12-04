@@ -396,12 +396,12 @@ if (-not [Uri]::TryCreate($BaseUrl, [UriKind]::Absolute, [ref]$origin) -or
     throw 'BaseUrl must be an HTTPS URL or a loopback HTTP URL, without credentials, query, or fragment.'
 }
 
-$BrunyExe = (Get-Command -Name $BrunyExe -CommandType Application).Source
+$BrunyExe = [string](Get-Command -Name $BrunyExe -CommandType Application -TotalCount 1).Source
 $Region = $Region.ToLowerInvariant()
 $Plan = $Plan.ToLowerInvariant()
-$cmdExe = (Get-Command cmd.exe -CommandType Application).Source
-$curlExe = (Get-Command curl.exe -CommandType Application).Source
-$taskkill = (Get-Command taskkill.exe -CommandType Application).Source
+$cmdExe = [string](Get-Command cmd.exe -CommandType Application -TotalCount 1).Source
+$curlExe = [string](Get-Command curl.exe -CommandType Application -TotalCount 1).Source
+$taskkill = [string](Get-Command taskkill.exe -CommandType Application -TotalCount 1).Source
 . (Join-Path $PSScriptRoot 'smoke-windows.ps1')
 
 $name = 'wincli-smoke-' + [DateTime]::UtcNow.ToString('yyyyMMddHHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 12)

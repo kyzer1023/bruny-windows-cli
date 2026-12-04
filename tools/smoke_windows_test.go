@@ -130,6 +130,14 @@ func runSmoke(t *testing.T, shell, bruny string, scenario smokeScenario) {
 		"-File", "smoke.ps1", "-BrunyExe", bruny, "-BaseUrl", url,
 		"-SkipSSH", "-SkipConPTY", "-IncludeSnapshots")
 	cmd.Env = append(smokeEnv(home), "BRUNY_API_KEY="+smokeKey)
+	if scenario == smokeOffline {
+		// Keep the real curl first on PATH and give Get-Command a second match.
+		duplicateCurl := filepath.Join(home, "curl.exe")
+		if err := os.WriteFile(duplicateCurl, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd.Env = append(cmd.Env, "PATH="+os.Getenv("PATH")+string(os.PathListSeparator)+home)
+	}
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	if bytes.Contains(out, []byte(smokeKey)) {
