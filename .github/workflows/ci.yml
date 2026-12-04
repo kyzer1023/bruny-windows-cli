@@ -36,7 +36,10 @@ jobs:
         shell: bash
         run: |
           unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then echo "not gofmt-ed:"; echo "$unformatted"; exit 1; fi
+          if [ -n "$unformatted" ]; then
+            printf 'Files that need gofmt:\n%s\n' "$unformatted"
+            exit 1
+          fi
       - name: T0 go vet
         run: go vet ./...
       - name: T0 staticcheck
@@ -59,11 +62,12 @@ jobs:
         if: matrix.arch == 'amd64'
         shell: pwsh
         run: |
-          if (Get-Command gcc -ErrorAction SilentlyContinue) { gcc --version; exit 0 }
+          if (Get-Command gcc -ErrorAction SilentlyContinue) { gcc --version; exit $LASTEXITCODE }
           foreach ($d in 'C:\mingw64\bin', 'C:\msys64\mingw64\bin', 'C:\msys64\ucrt64\bin') {
             if (Test-Path (Join-Path $d 'gcc.exe')) { $d | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8; exit 0 }
           }
           choco install mingw --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           'C:\ProgramData\mingw64\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: T1/T2 tests with -race (windows amd64)
         if: matrix.arch == 'amd64'
@@ -71,6 +75,7 @@ jobs:
           CGO_ENABLED: "1"
         run: |
           gcc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -race -count=1 ./...
       - name: Build
         shell: bash
