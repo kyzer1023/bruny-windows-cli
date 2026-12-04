@@ -114,6 +114,8 @@ func init() {
 		{name: "ssh-config", summary: "set up OpenSSH (ssh, scp, VS Code) for your machines", usage: "ssh-config [NAME...] | ssh-config --remove NAME... | ssh-config --check", run: cmdSSHConfig},
 		{name: "exec", summary: "run a command on a machine", usage: "exec [--no-wake] NAME [--] COMMAND [ARGUMENTS...]", run: cmdExec},
 		{name: "attach", summary: "join a machine's lasting terminal session (\"~.\" leaves it running)", usage: "attach NAME [--no-wake]", run: cmdAttach},
+		{name: "push", summary: "sync local files to a machine", usage: "push NAME PATH [TO] [--exclude PATTERN]... [--delete] [--dry-run|-n] [--no-wake]", run: cmdPush},
+		{name: "pull", summary: "sync files from a machine", usage: "pull NAME PATH [TO] [--exclude PATTERN]... [--delete] [--dry-run|-n] [--no-wake]", run: cmdPull},
 		{name: "set", summary: "show or change a machine's auto-pause and auto-wake", usage: "set NAME [--idle MINUTES|never|default] [--auto-wake on|off|default]", run: cmdSet},
 		{name: "version", summary: "print the version", usage: "version", run: cmdVersion},
 		{name: "help", summary: "show help for a command", usage: "help [COMMAND]", run: cmdHelp},
@@ -122,7 +124,6 @@ func init() {
 
 // notYet lists upstream commands that later phases add (PLAN §4).
 var notYet = map[string]string{
-	"push": "P5", "pull": "P5",
 	"host": "P6", "snapshot": "P6", "snapshots": "P6", "fork": "P6", "restore": "P6", "update": "P7",
 }
 

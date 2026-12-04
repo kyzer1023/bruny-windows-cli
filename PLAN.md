@@ -51,9 +51,24 @@ Rationale: Go matches upstream exactly (Go 1.26, coder/websocket, x/term, x/sys,
 | T3a ConPTY harness | `internal/testpty`: runs `bruny.exe` inside `CreatePseudoConsole`, writes keystrokes, reads the screen. Asserts: Ctrl+C forwarded as 0x03; no local echo; the initial resize precedes input; `ResizePseudoConsole` → `{"resize"}` seen by the fake server; `~.` detaches (exit 0 plus message); `~~` sends one `~`; surrogate pairs and emoji round-trip; OSC 5379 stripped. **Console restoration**: after bruny exits normally, panics (test hook), receives CTRL_BREAK, or gets ClosePseudoConsole, a helper `consolemode.exe` launched in the same pseudoconsole prints its modes and code pages, which must equal the originals | Windows | Every PR touching console, ssh or attach |
 | T3b OpenSSH | The fake tcp endpoint bridges to an in-process `x/crypto/ssh` server. Generate config with `ssh-config` into a temp `USERPROFILE`, then run the **real** `C:\Windows\System32\OpenSSH\ssh.exe` and Git-for-Windows `ssh.exe` (`ssh my-box echo ok`, `scp`, `-L` forward). Install the test binary under a path with **spaces and non-ASCII characters**. Assert that ssh accepts the key and config ACLs | Windows (skip if ssh.exe is absent) | Every PR touching ssh |
 | T3c Sync, POSIX emulation | The fake exec handler runs scripts with Git-for-Windows `bash.exe` (GNU find, tar, gzip, dd, stat) and a temp `HOME`. Covers protocol framing, plan, resume and delete, but not real Linux modes or symlinks | Windows | Every PR touching sync |
-| T3d Sync, real Linux | A BoxCompute Linux VM runs a tiny "remote executor" that the fake server proxies exec to over SSH. Covers modes, symlinks, invalid-name fixtures (`CON`, `a:b`, case pairs, non-UTF-8), and 2 GB resume. The VM is **stopped or deleted right after the run** | `bxc` | Sync phase exit, then nightly or pre-release |
+| T3d Sync, real Linux | The fake WebSocket server runs sync commands on a BoxCompute Linux VM over SSH. Covers modes, symlinks, invalid names, case collisions, and resume for files larger than 2 GiB. [Run the T3d SSH test](#run-the-t3d-ssh-test). | Windows and `bxc` | Sync phase exit, then nightly or pre-release |
 | T4 Installer and update | Pester tests for `install.ps1` on PS 5.1 and PS 7 against a local release fixture: hash mismatch, PATH preservation with `%VAR%` entries (registry hive path injectable), arm64 detection. Self-update test: copy `bruny.exe` to temp, run it, have it `update` against a fake `/cli/`, assert the swap, `.old` cleanup on next run, and rollback on a failed move | Windows | Packaging phase, then every release |
 | T5 Live smoke | `tools/smoke.ps1` against the real Bruny API (§5) | Windows host and a manual Windows 10 VM, with a live key | Phase exits and every release |
+
+#### Run the T3d SSH test
+
+On Windows, enable Developer Mode or run with permission to create symlinks. Use a case-insensitive Windows temp directory with at least 5 GiB free.
+
+Configure a Windows OpenSSH host alias for a disposable BoxCompute Linux VM. The VM needs a POSIX login shell, GNU coreutils, findutils, tar, gzip, and `flock`. Pin the VM's host key in the alias's known hosts file and configure noninteractive authentication. The remote workspace needs at least 3 GiB free. It defaults to `/tmp`. If `/tmp` is too small, set `BRUNY_T3D_TMPDIR` to an existing, writable absolute POSIX directory such as `/workspace`.
+
+```powershell
+$env:BRUNY_T3D_SSH = 'bruny-t3d'
+$env:BRUNY_T3D_SSH_CONFIG = 'C:\path\to\ssh_config'  # Optional. Otherwise use the default SSH config.
+$env:BRUNY_T3D_TMPDIR = '/workspace'  # Optional. Otherwise use /tmp on the VM.
+go test -count=1 -v ./internal/sync -run '^TestSyncT3dWindowsToLinuxSSH$'
+```
+
+The test uses strict host key checking and cleans up its remote `mktemp` directory. Delete the BoxCompute VM when the test finishes.
 
 ### 3.2 CI
 GitHub Actions: `windows-2025` (amd64) and `windows-11-arm` (arm64) run T0–T4. An `ubuntu-latest` job cross-compiles `GOOS=linux,darwin` so the code stays portable for upstreaming and runs platform-neutral unit tests. `-race` runs on the Windows amd64 runner with MinGW. Long race stress loops go to BoxCompute. Releases are built with GoReleaser (zip and exe artifacts, SHA256SUMS, scoop and winget manifests, signing hook).

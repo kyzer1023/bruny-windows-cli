@@ -165,7 +165,7 @@ func TestUsageAndExitCodes(t *testing.T) {
 	h.run("help", "create").want(t, 0, "--size")
 	h.run("list", "-h").want(t, 0, "usage: bruny list")
 	h.run("frobnicate").want(t, 2, "unknown command")
-	h.run("push", "box", "dir").want(t, 1, "not in this build")
+	h.run("update").want(t, 1, "not in this build")
 	h.run("list", "--bogus").want(t, 2, "unknown option -bogus")
 	h.run("version").want(t, 0, Version)
 	h.run("--version").want(t, 0, Version)
