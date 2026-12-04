@@ -57,6 +57,9 @@ func (c *Client) ListLinks(ctx context.Context, vmID string) (*LinkList, error) 
 		if err := c.do(ctx, request{method: http.MethodGet, path: "/links", query: q}, &p); err != nil {
 			return nil, err
 		}
+		if p.Items == nil {
+			return nil, &Error{Code: "invalid_response", Message: "the link list must contain an items array"}
+		}
 		if i == 0 {
 			all.Domain, all.CanRename, all.MaxPerMachine = p.Domain, p.CanRename, p.MaxPerMachine
 		}

@@ -62,6 +62,9 @@ type Server struct {
 	// ForkCapacity caps the machines a fork request can provision. Zero means
 	// every requested machine can be provisioned.
 	ForkCapacity int
+	// HostLinkBaseURL serves hosted links locally in process-based tests.
+	// The default produces the normal https://NAME.bruny.link addresses.
+	HostLinkBaseURL string
 	// OpDuration is how long an operation takes from creation to success.
 	OpDuration time.Duration
 	// WaitUnit is the length of one "second" in ?wait=N (tests shrink it).

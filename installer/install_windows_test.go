@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -59,14 +60,37 @@ func TestInstall(t *testing.T) {
 			})
 			for _, scenario := range []string{
 				"FreshInstall", "ChecksumMismatch", "Arm64", "WowOverride", "ReplaceRunningExe",
-				"CrossOriginRedirect", "PercentInstallDir", "ProtectedStage", "OccupiedPublish",
+				"CrossOriginRedirect", "PercentInstallDir", "ProtectedStage", "OccupiedPublish", "ShortInstallDir",
 			} {
 				t.Run(scenario, func(t *testing.T) {
 					runInstallTest(t, path, shell.version, release, scenario)
 				})
 			}
+			if shell.version == "5.1" {
+				t.Run("InheritedModulePath", func(t *testing.T) {
+					pwsh, err := exec.LookPath("pwsh.exe")
+					if err != nil {
+						t.Skipf("pwsh.exe is unavailable: %v", err)
+					}
+					runInstallTest(t, pwsh, shell.version, release, "InheritedModulePath")
+				})
+			}
 		})
 	}
+}
+
+func windowsPathName(t *testing.T, path string, getPathName func(*uint16, *uint16, uint32) (uint32, error)) string {
+	t.Helper()
+	input, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var name [32768]uint16
+	n, err := getPathName(input, &name[0], uint32(len(name)))
+	if err != nil || n == 0 || n >= uint32(len(name)) {
+		t.Fatalf("resolve Windows path name for %q: length %d, error %v", path, n, err)
+	}
+	return windows.UTF16ToString(name[:n])
 }
 
 type testRelease struct {
@@ -80,7 +104,7 @@ func installerRelease(t *testing.T) testRelease {
 	if _, err := os.Stat(goExe); err != nil {
 		goExe = "go.exe"
 	}
-	dir := t.TempDir()
+	dir := windowsPathName(t, t.TempDir(), windows.GetLongPathName)
 	build := func(name, version, pkg string) []byte {
 		t.Helper()
 		path := filepath.Join(dir, name)
@@ -185,10 +209,18 @@ func runInstallTest(t *testing.T, shell, version string, release testRelease, sc
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := windowsPathName(t, t.TempDir(), windows.GetLongPathName)
 	installDir := filepath.Join(dir, "Bruny test install")
 	if scenario == "PercentInstallDir" {
 		installDir = filepath.Join(dir, "Bruny %BRUNY_INSTALL_TEST_SEED% install")
+	}
+	var inputDir string
+	if scenario == "ShortInstallDir" {
+		shortDir := windowsPathName(t, dir, windows.GetShortPathName)
+		if strings.EqualFold(shortDir, dir) {
+			t.Skip("test directory has no 8.3 alias")
+		}
+		inputDir = filepath.Join(shortDir, filepath.Base(installDir))
 	}
 	if scenario == "CrossOriginRedirect" || scenario == "PercentInstallDir" {
 		release.url = rejectedInstallRelease(t, scenario)
@@ -200,6 +232,7 @@ func runInstallTest(t *testing.T, shell, version string, release testRelease, sc
 	cmd.Env = append(cmd.Environ(),
 		"BRUNY_INSTALL_TEST_BASE="+release.url,
 		"BRUNY_INSTALL_TEST_DIR="+installDir,
+		"BRUNY_INSTALL_TEST_INPUT_DIR="+inputDir,
 		"BRUNY_INSTALL_TEST_PROBE="+release.probe,
 		`BRUNY_INSTALL_TEST_REG_PATH=HKCU:\`+key,
 		"BRUNY_INSTALL_TEST_CASE="+scenario,

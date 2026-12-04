@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,7 +28,13 @@ func (c *Client) Me(ctx context.Context) (*Me, error) {
 // DeviceCode starts a CLI sign-in and returns the six-digit code.
 func (c *Client) DeviceCode(ctx context.Context) (*DeviceCode, error) {
 	var d DeviceCode
-	return &d, c.do(ctx, request{method: http.MethodPost, path: "/device/codes", body: struct{}{}}, &d)
+	if err := c.do(ctx, request{method: http.MethodPost, path: "/device/codes", body: struct{}{}}, &d); err != nil {
+		return nil, err
+	}
+	if len(d.Code) != 6 || strings.Trim(d.Code, "0123456789") != "" {
+		return nil, &Error{Code: "invalid_response", Message: "the server did not return a six-digit sign-in code"}
+	}
+	return &d, nil
 }
 
 type page[T any] struct {
@@ -52,6 +59,9 @@ func (c *Client) ListVMs(ctx context.Context) ([]VM, error) {
 		if err := c.do(ctx, request{method: http.MethodGet, path: "/vms", query: q}, &p); err != nil {
 			return nil, err
 		}
+		if p.Items == nil {
+			return nil, &Error{Code: "invalid_response", Message: "the machine list must contain an items array"}
+		}
 		all = append(all, p.Items...)
 		if p.NextCursor == nil || *p.NextCursor == "" {
 			return all, nil
@@ -75,33 +85,36 @@ func (c *Client) GetVM(ctx context.Context, id string) (*VM, error) {
 
 // CreateVM creates a machine. idemKey makes retries of the same request safe.
 func (c *Client) CreateVM(ctx context.Context, req CreateVMRequest, idemKey string) (*VMResult, error) {
-	var r VMResult
-	err := c.do(ctx, request{method: http.MethodPost, path: "/vms", body: req,
-		headers: map[string]string{"Idempotency-Key": idemKey}}, &r)
-	return &r, err
+	return c.mutateVM(ctx, request{method: http.MethodPost, path: "/vms", body: req,
+		headers: map[string]string{"Idempotency-Key": idemKey}})
 }
 
 // Action runs pause, resume or reboot.
 func (c *Client) Action(ctx context.Context, id, action string) (*VMResult, error) {
-	var r VMResult
-	err := c.do(ctx, request{method: http.MethodPost, path: "/vms/" + url.PathEscape(id) + "/actions",
-		body: map[string]string{"action": action}}, &r)
-	return &r, err
+	return c.mutateVM(ctx, request{method: http.MethodPost, path: "/vms/" + url.PathEscape(id) + "/actions",
+		body: map[string]string{"action": action}})
 }
 
 // Wake starts a paused machine for a connection (POST /vms/{id}/wake). It
 // fails with 409 auto_wake_off when auto-wake is off for the machine. A
 // running machine gives a result without an operation.
 func (c *Client) Wake(ctx context.Context, id string) (*VMResult, error) {
-	var r VMResult
-	err := c.do(ctx, request{method: http.MethodPost, path: "/vms/" + url.PathEscape(id) + "/wake", body: struct{}{}}, &r)
-	return &r, err
+	return c.mutateVM(ctx, request{method: http.MethodPost, path: "/vms/" + url.PathEscape(id) + "/wake", body: struct{}{}})
 }
 
 // DeleteVM deletes a machine. The result may be empty (204).
 func (c *Client) DeleteVM(ctx context.Context, id string) (*VMResult, error) {
+	return c.mutateVM(ctx, request{method: http.MethodDelete, path: "/vms/" + url.PathEscape(id)})
+}
+
+func (c *Client) mutateVM(ctx context.Context, req request) (*VMResult, error) {
 	var r VMResult
-	err := c.do(ctx, request{method: http.MethodDelete, path: "/vms/" + url.PathEscape(id)}, &r)
+	var status int
+	req.responseStatus = &status
+	err := c.do(ctx, req, &r)
+	if err == nil && status == http.StatusAccepted && (r.Operation == nil || strings.TrimSpace(r.Operation.ID) == "") {
+		err = &Error{Status: status, Code: "invalid_response", Message: "the server accepted the machine change without an operation ID. Completion could not be confirmed"}
+	}
 	return &r, err
 }
 
@@ -137,14 +150,20 @@ func (c *Client) Images(ctx context.Context) ([]Image, error) {
 // GetOperation long-polls an operation for up to wait seconds (0 = no wait,
 // at most 30).
 func (c *Client) GetOperation(ctx context.Context, id string, wait int) (*Operation, error) {
+	wait = min(max(wait, 0), 30)
 	var q url.Values
 	if wait > 0 {
-		q = url.Values{"wait": {strconv.Itoa(min(wait, 30))}}
+		q = url.Values{"wait": {strconv.Itoa(wait)}}
 	}
 	var o Operation
-	err := c.do(ctx, request{method: http.MethodGet, path: "/operations/" + url.PathEscape(id), query: q,
-		timeout: time.Duration(wait+30) * time.Second}, &o)
-	return &o, err
+	if err := c.do(ctx, request{method: http.MethodGet, path: "/operations/" + url.PathEscape(id), query: q,
+		timeout: time.Duration(wait+30) * time.Second}, &o); err != nil {
+		return nil, err
+	}
+	if o.ID != id || (strings.TrimSpace(o.Status) == "" && !o.Failed()) {
+		return nil, &Error{Code: "invalid_response", Message: "the server did not return the status of the requested operation"}
+	}
+	return &o, nil
 }
 
 // Waiter controls WaitOperation.
@@ -166,8 +185,11 @@ var ErrWaitTimeout = errors.New("the operation is still running")
 // WaitOperation polls until op finishes. It returns the final operation, and
 // an error if the operation failed.
 func (c *Client) WaitOperation(ctx context.Context, op *Operation, w Waiter) (*Operation, error) {
-	if op == nil || (op.ID == "" && !op.Failed()) {
+	if op == nil {
 		return op, nil
+	}
+	if op.Pending() && strings.TrimSpace(op.ID) == "" {
+		return op, &Error{Code: "invalid_response", Message: "the server did not identify the pending operation"}
 	}
 	if w.Wait == 0 {
 		w.Wait = 20

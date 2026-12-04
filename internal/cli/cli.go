@@ -222,9 +222,8 @@ func friendly(err error) string {
 				return "renaming a link requires a paid plan"
 			}
 		}
-		return terminalErrorText(err)
 	}
-	return err.Error()
+	return terminalErrorText(err)
 }
 
 func printUsage(w io.Writer) {

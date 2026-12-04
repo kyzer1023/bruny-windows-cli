@@ -70,7 +70,7 @@ func (d *Dialer) Terminal(ctx context.Context, vmID string, t Terminal, o TermOp
 	if o.Endpoint != Shell && o.Endpoint != Attach {
 		return TermResult{}, ErrBadEndpoint
 	}
-	conn, _, err := d.dial(ctx, vmID, o.Endpoint, nil, nil)
+	conn, stream, err := d.dialTerminal(ctx, vmID, o.Endpoint)
 	if err != nil {
 		return TermResult{}, err
 	}
@@ -134,41 +134,41 @@ func (d *Dialer) Terminal(ctx context.Context, vmID string, t Terminal, o TermOp
 		}()
 	}
 
-	// shutdown closes the session (1000), lets queued output drain for a
-	// bounded time, and stops the input worker. With budget > 0 (the
-	// context was cancelled, so the caller is about to restore a console
-	// that may be closing) all of it fits in budget.
+	// After cancellation, the close handshake, output drain and input join
+	// share a single deadline.
 	var stopOnce sync.Once
-	shutdown := func(budget time.Duration) {
+	shutdown := func() {
 		stopOnce.Do(func() {
 			close(stop)
-			if budget <= 0 {
-				closeNow(conn, d.CloseTimeout, rcancel)
-				rcancel()
-				out.join(OutputJoinTimeout)
+			deadline := closeTerminal(ctx, conn, stream, d.CloseTimeout)
+			rcancel()
+			if ctx.Err() == nil {
+				out.wait(ctx, OutputJoinTimeout)
+			}
+			if ctx.Err() == nil {
 				in.stop()
 				return
 			}
-			deadline := time.Now().Add(budget)
-			closeTimeout := budget * 3 / 5
-			if d.CloseTimeout > 0 {
-				closeTimeout = min(closeTimeout, d.CloseTimeout)
+			if deadline.IsZero() {
+				deadline = time.Now().Add(CancelBudget)
 			}
-			closeNow(conn, closeTimeout, rcancel)
-			rcancel()
 			out.join(time.Until(deadline))
 			in.stopWithin(time.Until(deadline))
 		})
 	}
-	defer shutdown(0)
+	defer shutdown()
 
 	// finish ends a session whose reader is done: the output worker gets
 	// the rest of the frames and the final flush, and a write that failed
 	// or never finished is reported rather than a clean end.
 	finish := func(err error) (TermResult, error) {
 		res, terr := termEnd(err)
-		oerr, drained := out.wait(OutputJoinTimeout)
-		shutdown(0)
+		oerr, drained := out.wait(ctx, OutputJoinTimeout)
+		if ctx.Err() != nil {
+			shutdown()
+			return TermResult{}, ctx.Err()
+		}
+		shutdown()
 		switch {
 		case terr != nil:
 			return res, terr
@@ -193,38 +193,76 @@ func (d *Dialer) Terminal(ctx context.Context, vmID string, t Terminal, o TermOp
 			if err == nil {
 				continue // output drained after the reader finished
 			}
-			shutdown(0)
+			shutdown()
 			return TermResult{}, fmt.Errorf("writing to the terminal: %w", err)
 		case ir := <-in.result():
 			ir = in.take(ir)
 			switch ir.kind {
 			case inputDetach, inputEOF:
-				shutdown(0)
+				shutdown()
+				if err := ctx.Err(); err != nil {
+					return TermResult{}, err
+				}
 				return TermResult{Detached: true}, nil
 			case inputReadErr:
-				shutdown(0)
+				shutdown()
 				return TermResult{}, fmt.Errorf("reading the keyboard: %w", ir.err)
 			default: // inputWriteErr: the connection is going away; the reader says why
 				if err, ok := awaitResult(ctx, readDone, d.CloseTimeout); ok {
 					return finish(err)
 				}
 				if ctx.Err() != nil {
-					shutdown(CancelBudget)
+					shutdown()
 					return TermResult{}, ctx.Err()
 				}
-				shutdown(0)
+				shutdown()
 				return TermResult{}, fmt.Errorf("sending keystrokes: %w", asClose(ir.err))
 			}
 		case <-end:
 			end = nil
 			if o.Endpoint == Attach {
-				_ = writeText(rctx, conn, `{"end":true}`)
+				_ = writeText(ctx, conn, `{"end":true}`)
 			}
 		case <-ctx.Done():
-			shutdown(CancelBudget)
+			shutdown()
 			return TermResult{}, ctx.Err()
 		}
 	}
+}
+
+// closeTerminal starts a graceful close and returns the cancellation deadline
+// if cancellation interrupted the wait.
+func closeTerminal(ctx context.Context, conn *websocket.Conn, stream io.Closer, timeout time.Duration) time.Time {
+	if timeout <= 0 {
+		timeout = defaultCloseTimeout
+	}
+	closeDeadline := time.Now().Add(timeout)
+	done := startClose(conn, websocket.StatusNormalClosure, "")
+	if _, ok := awaitResult(ctx, done, timeout); ok {
+		return time.Time{}
+	}
+
+	var deadline time.Time
+	if ctx.Err() != nil {
+		deadline = time.Now().Add(CancelBudget)
+		// Reserve the last two fifths for output and input.
+		wait := time.Until(deadline.Add(-CancelBudget * 2 / 5))
+		wait = min(wait, time.Until(closeDeadline))
+		if wait > 0 {
+			if _, ok := awaitResult(context.Background(), done, wait); ok {
+				return deadline
+			}
+		}
+	}
+
+	go func() {
+		defer guard()
+		// Closing the stream releases the read inside Close, even after
+		// the session reader has stopped. CloseNow can then finish promptly.
+		_ = stream.Close()
+		_ = conn.CloseNow()
+	}()
+	return deadline
 }
 
 // OutputJoinTimeout bounds how long a session that is ending waits for
@@ -391,11 +429,11 @@ func (ow *outputWorker) take(err error) error {
 
 // join waits for the worker to finish writing; after timeout it is told to
 // drop the rest and left behind.
-func (ow *outputWorker) join(timeout time.Duration) { ow.wait(timeout) }
+func (ow *outputWorker) join(timeout time.Duration) { ow.wait(context.Background(), timeout) }
 
 // wait is join that also says how the worker ended: its error, and false
 // when it was still writing at the timeout.
-func (ow *outputWorker) wait(timeout time.Duration) (error, bool) {
+func (ow *outputWorker) wait(ctx context.Context, timeout time.Duration) (error, bool) {
 	if ow.got {
 		return ow.err, true
 	}
@@ -414,6 +452,8 @@ func (ow *outputWorker) wait(timeout time.Duration) (error, bool) {
 	select {
 	case err := <-ow.done:
 		return ow.take(err), true
+	case <-ctx.Done():
+		return nil, false
 	case <-t.C:
 		ow.gaveUp = true
 		ow.stopped.Store(true)

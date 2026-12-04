@@ -92,7 +92,14 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 		}
 		payload = b
 	}
-	u := c.BaseURL + "/v1" + r.path
+	base, err := ParseBaseURL(c.BaseURL)
+	if err != nil {
+		return err
+	}
+	if !BearerAllowed(base) {
+		return &Error{Code: "insecure_url", Message: fmt.Sprintf("the Bruny address %s must start with https://", base.Host)}
+	}
+	u := base.String() + "/v1" + r.path
 	if len(r.query) > 0 {
 		u += "?" + r.query.Encode()
 	}
@@ -154,7 +161,7 @@ func GuardRedirects(hc *http.Client, scheme, host string) *http.Client {
 	cp := *hc
 	next := hc.CheckRedirect
 	ok := func(req *http.Request) bool {
-		return req != nil && req.URL != nil && req.URL.Scheme == scheme && req.URL.Host == host && BearerAllowed(req.URL)
+		return req != nil && req.URL != nil && req.URL.User == nil && req.URL.Scheme == scheme && req.URL.Host == host && BearerAllowed(req.URL)
 	}
 	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
@@ -214,11 +221,6 @@ func (c *Client) once(ctx context.Context, r request, u string, payload []byte, 
 		req.Header.Set("User-Agent", c.UserAgent)
 	}
 	if c.APIKey != "" {
-		// The key is a bearer credential: never attach it to a request that
-		// would cross the network in clear text.
-		if !BearerAllowed(req.URL) {
-			return 0, &Error{Code: "insecure_url", Message: fmt.Sprintf("refusing to send your API key to %s over plain http; the Bruny address must start with https://", req.URL.Host)}
-		}
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
 	for k, v := range r.headers {
@@ -283,6 +285,15 @@ func parseRetryAfter(v string) time.Duration {
 		}
 	}
 	return 0
+}
+
+// ParseBaseURL parses the Bruny server address before an endpoint path is appended.
+func ParseBaseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return nil, &Error{Code: "invalid_url", Message: "the Bruny address must include a host and cannot contain credentials, a query, or a fragment"}
+	}
+	return u, nil
 }
 
 // BearerAllowed reports whether an API key may be sent to u: https, or http

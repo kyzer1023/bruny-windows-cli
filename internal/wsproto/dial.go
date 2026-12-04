@@ -22,7 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -74,9 +74,9 @@ type Dialer struct {
 // sessionURL builds the https URL for an endpoint; coder/websocket treats
 // https as wss.
 func (d *Dialer) sessionURL(vmID, endpoint string, q url.Values) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimRight(d.BaseURL, "/"))
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("the Bruny address %q is not valid", d.BaseURL)
+	u, err := api.ParseBaseURL(d.BaseURL)
+	if err != nil {
+		return nil, err
 	}
 	switch u.Scheme {
 	case "wss":
@@ -84,13 +84,9 @@ func (d *Dialer) sessionURL(vmID, endpoint string, q url.Values) (*url.URL, erro
 	case "ws":
 		u.Scheme = "http"
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/v1/vms/" + url.PathEscape(vmID) + "/" + endpoint
-	u.RawPath = ""
-	u.RawQuery = ""
-	if len(q) > 0 {
-		u.RawQuery = q.Encode()
-	}
-	u.Fragment = ""
+	u.RawPath = u.EscapedPath() + "/v1/vms/" + url.PathEscape(vmID) + "/" + endpoint
+	u.Path += "/v1/vms/" + vmID + "/" + endpoint
+	u.RawQuery = q.Encode()
 	return u, nil
 }
 
@@ -144,6 +140,46 @@ func (d *Dialer) dial(ctx context.Context, vmID, endpoint string, q url.Values, 
 	return conn, resp.Header, nil
 }
 
+func (d Dialer) dialTerminal(ctx context.Context, vmID, endpoint string) (*websocket.Conn, io.Closer, error) {
+	var hc http.Client
+	if d.HTTP != nil {
+		hc = *d.HTTP
+	}
+	if hc.Transport == nil {
+		hc.Transport = http.DefaultTransport
+	}
+	transport := &upgradeTransport{RoundTripper: hc.Transport}
+	hc.Transport = transport
+	d.HTTP = &hc
+	conn, _, err := d.dial(ctx, vmID, endpoint, nil, nil)
+	return conn, transport.upgraded, err
+}
+
+// Keep the upgraded stream available to interrupt an in-flight Close.
+// In coder/websocket v1.8.15, a concurrent CloseNow only waits for Close.
+type upgradeTransport struct {
+	http.RoundTripper
+	upgraded *upgradedStream
+}
+
+func (t *upgradeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusSwitchingProtocols {
+		if stream, ok := resp.Body.(io.ReadWriteCloser); ok {
+			t.upgraded = &upgradedStream{stream, sync.OnceValue(stream.Close)}
+			resp.Body = t.upgraded
+		}
+	}
+	return resp, err
+}
+
+type upgradedStream struct {
+	io.ReadWriteCloser
+	closeOnce func() error
+}
+
+func (s *upgradedStream) Close() error { return s.closeOnce() }
+
 // upgradeError decodes a failed upgrade (400, 401, 403, 404, 409, 503) into
 // an *api.Error with a message people can act on when the server sent none.
 func upgradeError(status int, body []byte) error {
@@ -170,17 +206,15 @@ func closeNow(conn *websocket.Conn, timeout time.Duration, cancelRead func()) {
 	closeWith(conn, websocket.StatusNormalClosure, "", timeout, cancelRead)
 }
 
+const defaultCloseTimeout = 500 * time.Millisecond
+
 // closeWith is closeNow with another code, for sessions that end because
 // of a local failure (the remote side must not take it for a normal end).
 func closeWith(conn *websocket.Conn, code websocket.StatusCode, reason string, timeout time.Duration, cancelRead func()) {
 	if timeout <= 0 {
-		timeout = 500 * time.Millisecond
+		timeout = defaultCloseTimeout
 	}
-	done := make(chan struct{})
-	go func() {
-		_ = conn.Close(code, reason)
-		close(done)
-	}()
+	done := startClose(conn, code, reason)
 	t := time.NewTimer(timeout)
 	defer t.Stop()
 	select {
@@ -188,6 +222,16 @@ func closeWith(conn *websocket.Conn, code websocket.StatusCode, reason string, t
 	case <-t.C:
 		cancelRead()
 	}
+}
+
+func startClose(conn *websocket.Conn, code websocket.StatusCode, reason string) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer guard()
+		_ = conn.Close(code, reason)
+		close(done)
+	}()
+	return done
 }
 
 // writeChunks sends p as binary frames of at most MaxChunk bytes.

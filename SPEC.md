@@ -1,6 +1,6 @@
 # Bruny Windows CLI — Technical Specification
 
-Status: Phase 2 (2026-12-04). Live verification findings are tagged **[L]** (§2.4). Target parity: upstream `bruny` **v0.6.3** (`/cli/VERSION`, released 2026-12-01).
+Phases 1–7 are implemented. Phase 8 covers hardening and v1.0 readiness. Live findings tagged **[L]** in §2.4 come from the 2026-12-04 API investigation. The full live smoke, signed installation and manual Windows and VS Code checks remain release prerequisites. See the [release checklist](./PLAN.md#release-status). The compatibility target is upstream `bruny` **v0.6.3** (`/cli/VERSION`, released 2026-12-01).
 
 This document specifies a native Windows implementation of the `bruny` command-line tool: the command surface, the REST and WebSocket APIs it depends on, the protocol details that the public docs do not cover, and the Windows-specific engineering design. [PLAN.md](./PLAN.md) holds the phased implementation and verification plan.
 
@@ -415,7 +415,7 @@ Host my-box
 | C. Credential Manager (`CredWriteW`, generic credential `bruny:{url}`) for the key, other settings in config.json | Encrypted at rest with the user's logon credentials | Not visible to WSL. Some enterprise policies block it. More code paths |
 | D. DPAPI-encrypted blob in config.json | Encrypted at rest, file stays portable on the same machine | Config no longer readable by other tools. Needs a migration path |
 
-Recommendation: A by default, with a `"credential_store":"wincred"` opt-in for C (Phase 5, Q-3). `BRUNY_API_KEY` always wins. Do not read `%APPDATA%`, to avoid confusion. Honor `BRUNY_CONFIG`.
+The Windows CLI implements option A. `BRUNY_CONFIG` selects the file and `BRUNY_API_KEY` overrides its saved key. The other rows describe alternatives considered during design.
 
 ### 6.6 Packaging, distribution and self-update
 

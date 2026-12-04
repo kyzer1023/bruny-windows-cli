@@ -4,6 +4,10 @@ $ErrorActionPreference = 'Stop'
 $scenario = $env:BRUNY_INSTALL_TEST_CASE
 $release = $env:BRUNY_INSTALL_TEST_BASE
 $installDir = $env:BRUNY_INSTALL_TEST_DIR
+$inputDir = $env:BRUNY_INSTALL_TEST_INPUT_DIR
+if (-not $inputDir) {
+    $inputDir = $installDir
+}
 $envRegPath = $env:BRUNY_INSTALL_TEST_REG_PATH
 
 if ($envRegPath -notmatch '^HKCU:\\Software\\BrunyInstallTest-[0-9a-f]{32}$' -or
@@ -12,9 +16,29 @@ if ($envRegPath -notmatch '^HKCU:\\Software\\BrunyInstallTest-[0-9a-f]{32}$' -or
     throw 'Run the installer tests with go test ./installer to configure an isolated fixture.'
 }
 
+if ($scenario -eq 'InheritedModulePath' -and $PSVersionTable.PSEdition -eq 'Core') {
+    $env:BRUNY_INSTALL_TEST_PWSH_MODULES = Join-Path $PSHOME 'Modules'
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    # Start-Process inherits PSModulePath. Direct invocation filters the PowerShell 7 entries.
+    $child = Start-Process -FilePath $windowsPowerShell -ArgumentList @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath)
+    ) -NoNewWindow -PassThru -Wait
+    try {
+        exit $child.ExitCode
+    } finally {
+        $child.Dispose()
+    }
+}
+
 $actualPSVersion = $PSVersionTable.PSVersion.ToString()
 if ($actualPSVersion -notmatch ('^' + [regex]::Escape($env:BRUNY_INSTALL_TEST_PS_VERSION) + '\.')) {
     throw "Expected PowerShell $env:BRUNY_INSTALL_TEST_PS_VERSION, found $actualPSVersion."
+}
+
+if ($scenario -eq 'InheritedModulePath' -and
+    (-not $env:BRUNY_INSTALL_TEST_PWSH_MODULES -or
+        ($env:PSModulePath -split ';') -notcontains $env:BRUNY_INSTALL_TEST_PWSH_MODULES)) {
+    throw 'Windows PowerShell did not inherit the PowerShell 7 module path.'
 }
 
 if (-not $RunCase -and (Get-Module -ListAvailable -Name Pester)) {
@@ -38,7 +62,7 @@ $env:Path = $initialProcessPath
 function Invoke-TestInstaller([string]$BaseUrl = $release) {
     $params = @{
         BaseUrl = $BaseUrl
-        InstallDir = $installDir
+        InstallDir = $inputDir
         EnvRegPath = $envRegPath
         SkipWSLCheck = $true
         SkipBroadcast = $true
@@ -83,6 +107,20 @@ function Get-FixtureFileIdentity([string]$Path) {
         throw "Could not read the Windows file identity of '$Path'."
     }
     $identity
+}
+
+function Get-FixtureFileHash([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $sha256.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
 }
 
 function Assert-BackupSentinels {
@@ -133,7 +171,7 @@ try {
     $null = New-ItemProperty -LiteralPath $envRegPath -Name Path -PropertyType $kind -Value $rawPath
 
     switch ($scenario) {
-        'FreshInstall' {
+        { $_ -in 'FreshInstall', 'ShortInstallDir', 'InheritedModulePath' } {
             $output = Invoke-TestInstaller
             if ($output -notmatch '(?m)^v0\.6\.2\r?$' -or $output -notmatch 'bruny login') {
                 throw "Installer did not report the installed version and login command.`n$output"
@@ -225,7 +263,7 @@ try {
             $null = New-Item -ItemType Directory -Path $installDir
             Copy-Item -LiteralPath $env:BRUNY_INSTALL_TEST_PROBE -Destination $exe
             $previousIdentity = Get-FixtureFileIdentity $exe
-            $previousHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            $previousHash = Get-FixtureFileHash $exe
             # Occupy the vacated path after the original has been moved to its backup.
             $breakpoint = Set-PublishBreakpoint {
                 $path = Join-Path $env:BRUNY_INSTALL_TEST_DIR 'bruny.exe'
@@ -245,13 +283,13 @@ try {
             if ([IO.File]::ReadAllText($exe) -cne 'competing executable') {
                 throw 'Installer modified the competing executable.'
             }
-            $files = @(Get-ChildItem -LiteralPath $installDir -File -Force | Where-Object { $_.FullName -ine $exe })
+            $files = @(Get-ChildItem -LiteralPath $installDir -File -Force | Where-Object { $_.Name -ine 'bruny.exe' })
             if ($files.Count -ne 1 -or $files[0].Name -cnotmatch '\Abruny\.exe\.old-[0-9a-f]{32}\z') {
                 throw "Expected only the prior executable alongside the competing file, found '$($files.Name -join ', ')'."
             }
             $backup = $files[0].FullName
             if ((Get-FixtureFileIdentity $backup) -cne $previousIdentity -or
-                (Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -cne $previousHash) {
+                (Get-FixtureFileHash $backup) -cne $previousHash) {
                 throw 'Installer failed to preserve the original executable when rollback was blocked.'
             }
         }
@@ -260,7 +298,7 @@ try {
             Assert-InstalledVersion 'v0.6.2'
             $previousIdentity = Get-FixtureFileIdentity $exe
             $previousSize = (Get-Item -LiteralPath $exe).Length.ToString([Globalization.CultureInfo]::InvariantCulture)
-            $previousHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            $previousHash = Get-FixtureFileHash $exe
             foreach ($suffix in '.old', '.old-123') {
                 [IO.File]::WriteAllText("$exe$suffix", "user backup $suffix")
             }

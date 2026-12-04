@@ -34,9 +34,13 @@ type linkView struct {
 	VMStatus   string `json:"vm_status"`
 }
 
-func (l *hostLink) view(v *vm) linkView {
+func (s *Server) linkView(l *hostLink, v *vm) linkView {
+	url := "https://" + l.Name + "." + linkDomain
+	if s.HostLinkBaseURL != "" {
+		url = s.HostLinkBaseURL + "/" + l.Name
+	}
 	view := linkView{
-		hostLink: *l, URL: "https://" + l.Name + "." + linkDomain,
+		hostLink: *l, URL: url,
 		Visibility: "public", VMName: v.Name, VMStatus: v.Status,
 	}
 	if !l.Public {
@@ -53,7 +57,7 @@ func (s *Server) listLinks(w http.ResponseWriter, r *http.Request) {
 	items := []linkView{}
 	for _, l := range s.links {
 		if vmID == "" || vmID == l.VMID {
-			items = append(items, l.view(s.vms[l.VMID]))
+			items = append(items, s.linkView(l, s.vms[l.VMID]))
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID > items[j].ID })
@@ -91,7 +95,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if l.Port == req.Port {
-			writeJSON(w, 200, l.view(v))
+			writeJSON(w, 200, s.linkView(l, v))
 			return
 		}
 		count++
@@ -108,7 +112,7 @@ func (s *Server) createLink(w http.ResponseWriter, r *http.Request) {
 	}
 	l := &hostLink{ID: id, VMID: v.ID, Port: req.Port, Name: name, CreatedAt: time.Now().UTC()}
 	s.links[l.ID] = l
-	writeJSON(w, 201, l.view(v))
+	writeJSON(w, 201, s.linkView(l, v))
 }
 
 func (s *Server) patchLink(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +152,7 @@ func (s *Server) patchLink(w http.ResponseWriter, r *http.Request) {
 	if req.Public != nil {
 		l.Public = *req.Public
 	}
-	writeJSON(w, 200, l.view(s.vms[l.VMID]))
+	writeJSON(w, 200, s.linkView(l, s.vms[l.VMID]))
 }
 
 func (s *Server) linkNameTaken(name, exceptID string) bool {

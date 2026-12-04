@@ -1,6 +1,6 @@
 # Bruny Windows CLI — Implementation & Verification Plan
 
-Companion to [SPEC.md](./SPEC.md). Status: Phase 2 (Foundation) implemented on 2026-12-04. See §6.1 for the defaults it locked.
+Phases 1–7 are implemented on `main` through `c9f4662`. Phase 8 covers hardening and verification for the first Windows release. The [technical specification](./SPEC.md) records the protocol and Windows behavior.
 
 ## 1. Policies (apply to every orchestrator and subagent)
 
@@ -82,7 +82,16 @@ Each phase ships as one or more PRs. Every PR follows this order:
 
 ## 4. Phases
 
-Repo layout (target):
+### Release status
+
+The CLI, native Windows integrations and release pipeline are implemented. Phase 8 has separate offline and live checks. The offline run uses a local fake API and a disposable profile. The following release checks still require external access or manual verification.
+
+- Run §5 with a dedicated test key on Windows 10 and 11, including native arm64. Select a plan the account can create. Exercise snapshots on an account with the feature enabled.
+- Check Windows Terminal, conhost and the VS Code terminal, including window-close recovery. Connect to the test machine with VS Code Remote-SSH.
+- Configure Azure signing credentials and the GitHub release tag ruleset, then install and update a signed build on clean Windows hosts. See the [release configuration](./packaging/README.md).
+- Record independent Astra review, native CI results and release sign-off before tagging v1.0.
+
+Repository layout:
 
 ```
 cmd/bruny/            main, version stamping (-ldflags -X)
@@ -111,15 +120,21 @@ installer/install.ps1 packaging/{winget,scoop}  tools/smoke.ps1
 | **P7 Packaging and update** | Manifest and version resources, GoReleaser, `install.ps1`, `update` (rename-swap, managed-install detection, `--check`/`--force`), Authenticode signing, scoop bucket, winget manifest | Signed release pipeline | T4 green on PS 5.1 and 7; signed test release installed with `irm … \| iex` on a clean Windows 10 VM and Windows 11 arm64; `bruny update` swaps a running exe | P2; Q-4, Q-5, G-10 |
 | **P8 Hardening and 1.0** | Full live smoke on Windows 10 1809+ and 11, amd64 and arm64; README/Windows guide (PowerShell piping caveats, mintty, autocrlf); telemetry-free crash safety review; docs review by Opus | v1.0.0 | All tiers green; zero open astra findings; the user signs off | P3–P7 |
 
-P3, P6 and P7 can run in parallel worktrees once P2 merges. P4 and P5 start after P3's `wsproto` and `exec` land.
-
 ## 5. Live smoke-test plan (`tools/smoke.ps1`)
 
-Prerequisites: `BRUNY_API_KEY` for a test account with credit (Q-6), region `kul1`, plan `tiny-2g`, and a unique name `wincli-smoke-<timestamp>`. A `try/finally` always runs `bruny delete $name --yes`. Expected cost: a few minutes of tiny-machine time per run.
+Run from a Windows checkout with Go on PATH, Git for Windows, inbox OpenSSH, curl and permission to create symlinks. Supply a dedicated test account's key in `BRUNY_API_KEY`. The script creates a uniquely named `wincli-smoke-…` machine. Its `finally` block deletes identified resources and checks the result. Machine time and any optional snapshots may incur charges.
+
+```powershell
+.\tools\smoke.ps1 -BrunyExe .\bruny.exe
+# On a Trial account that permits default-4g and has snapshots enabled
+.\tools\smoke.ps1 -BrunyExe .\bruny.exe -Region kul1 -Plan default-4g -IncludeSnapshots
+```
+
+The default plan is `tiny-2g` in `kul1`. Use `-SkipSSH` or `-SkipConPTY` to omit that integration from a partial run. The automated Windows test supplies `-BaseUrl` with a loopback fake API, parses the scripts under both PowerShell versions and exercises cleanup after an injected failure.
 
 1. `version`, `whoami`, `list --json` (schema sanity).
-2. `create $name --size tiny --json`; assert the machine is running.
-3. `exec`: `uname -a`; `exit 7` → exit code 7; stderr separation; `cmd /c "bruny exec $name -- sha256sum < fixture.bin"` matches the local hash; a 64 KiB+ command falls back from the header path.
+2. Create the named machine with the selected plan and region. Assert that it reaches the running state.
+3. Check `uname -a`, exit code 7 and separate stderr. Compare the result of `cmd /c "bruny exec $name -- sha256sum < fixture.bin"` with the local hash. Exercise first-message fallback near the 64 KiB JSON message limit and verify rejection above that limit (SPEC §3.1).
 4. `push`/`pull` round-trip of a fixture tree: spaces, Unicode, a nested 20-level path over 260 characters, an executable script with `#!`, a git-tracked `100755` file, a symlink, a 200 MB file interrupted mid-push and then resumed, `--exclude`, `--delete`, `--dry-run`. Pull back and compare hashes, mtimes (1 s), and remote modes (`stat -c %a`).
 5. Pull invalid names (`CON`, `a:b`, `X`/`x`, created remotely with exec) → fails cleanly with nothing written.
 6. `ssh-config`; `ssh $name true` with inbox ssh.exe and with Git ssh; `scp` both ways; `ssh -L` and a `curl` to a forwarded port.

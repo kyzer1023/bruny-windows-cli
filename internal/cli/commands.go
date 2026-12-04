@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -41,8 +40,10 @@ func cmdUpdate(ctx context.Context, e *env, args []string) error {
 
 func cmdVersion(ctx context.Context, e *env, args []string) error {
 	fs := newFlags("version")
-	if _, err := parse(e, "version", fs, args); err != nil {
+	if pos, err := parse(e, "version", fs, args); err != nil {
 		return err
+	} else if len(pos) != 0 {
+		return usagef("version", "version takes no arguments")
 	}
 	e.outf("%s\n", Version)
 	return nil
@@ -85,22 +86,30 @@ func cmdLogin(ctx context.Context, e *env, args []string) error {
 	if len(pos) > 0 {
 		return usagef("login", "login takes no arguments")
 	}
+	var emptyOption string
+	fs.Visit(func(f *flag.Flag) {
+		if (f.Name == "api-key" || f.Name == "url") && strings.TrimSpace(f.Value.String()) == "" {
+			emptyOption = f.Name
+		}
+	})
+	if emptyOption != "" {
+		return usagef("login", "--%s requires a value", emptyOption)
+	}
 	if err := e.load(); err != nil {
 		return err
 	}
+	base := e.eff.URL
 	if *rawURL != "" {
-		u, err := checkURL(*rawURL)
-		if err != nil {
+		base = *rawURL
+	}
+	u, err := checkURL(base)
+	if err != nil {
+		if *rawURL != "" {
 			return usagef("login", "%v", err)
 		}
-		e.eff.URL = u
+		return err
 	}
-	// Check the address before anything touches the network: the device
-	// flow would otherwise fetch a code and open or print a sign-in link on
-	// a plain-http server before the API-key check in the client runs.
-	if u, err := url.Parse(e.eff.URL); err != nil || !api.BearerAllowed(u) {
-		return fmt.Errorf("the Bruny address %s must start with https://. Run \"bruny login --url https://app.bruny.dev\" (or fix BRUNY_URL)", e.eff.URL)
-	}
+	e.eff.URL = u
 
 	key := strings.TrimSpace(*apiKey)
 	switch {
@@ -138,7 +147,7 @@ func cmdLogin(ctx context.Context, e *env, args []string) error {
 	if err := config.Save(e.cfgPath, e.cfg); err != nil {
 		return fmt.Errorf("saving the key to %s: %w", e.cfgPath, err)
 	}
-	e.outf("Welcome to Bruny! You are signed in as %s (%s).\n", me.User.Email, me.Account.DisplayName())
+	e.outf("Welcome to Bruny! You are signed in as %s (%s).\n", terminalText(me.User.Email), terminalText(me.Account.DisplayName()))
 	e.outf("\nWhat's next:\n  bruny create        make a machine\n  bruny list          see your machines\n  bruny help          everything else\n")
 	if e.eff.KeyFromEnv {
 		e.errf("\nNote: BRUNY_API_KEY is set, so commands use it instead of the key just saved.\n")
@@ -147,14 +156,14 @@ func cmdLogin(ctx context.Context, e *env, args []string) error {
 }
 
 func checkURL(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("%q is not a web address", raw)
+	u, err := api.ParseBaseURL(raw)
+	if err != nil {
+		return "", err
 	}
 	if !api.BearerAllowed(u) {
-		return "", fmt.Errorf("%q must start with https://", raw)
+		return "", fmt.Errorf("the Bruny address %s must start with https://. Run \"bruny login --url https://app.bruny.dev\" (or fix BRUNY_URL)", u.Host)
 	}
-	return config.NormalizeURL(u.Scheme + "://" + u.Host + strings.TrimRight(u.Path, "/")), nil
+	return u.String(), nil
 }
 
 func deviceLogin(ctx context.Context, e *env, noBrowser bool) (string, error) {
@@ -239,7 +248,7 @@ func cmdWhoami(ctx context.Context, e *env, args []string) error {
 	if *asJSON {
 		return e.printJSON(me)
 	}
-	e.outf("%s\n%s\n", me.Account.DisplayName(), me.User.Email)
+	e.outf("%s\n%s\n", terminalText(me.Account.DisplayName()), terminalText(me.User.Email))
 	if e.eff.URL != config.DefaultURL {
 		e.outf("%s\n", e.eff.URL)
 	}
@@ -260,11 +269,7 @@ func cmdList(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	var plans []api.Plan
-	var wg sync.WaitGroup
-	wg.Go(func() { plans, _ = c.Plans(ctx) })
 	vms, err := c.ListVMs(ctx)
-	wg.Wait()
 	if err != nil {
 		return err
 	}
@@ -278,6 +283,7 @@ func cmdList(ctx context.Context, e *env, args []string) error {
 		e.outf("No machines yet. \"bruny create\" makes one.\n")
 		return nil
 	}
+	plans, _ := c.Plans(ctx)
 	tw := tabwriter.NewWriter(e.io.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, e.style("1", "NAME")+"\t"+e.style("1", "STATUS")+"\t"+e.style("1", "SIZE")+"\t"+e.style("1", "REGION")+"\t"+e.style("1", "CREATED"))
 	for _, v := range vms {

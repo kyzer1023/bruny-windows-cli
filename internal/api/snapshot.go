@@ -104,6 +104,9 @@ func (c *Client) listSnapshots(ctx context.Context, scope, vmID string) ([]Snaps
 		if err := c.do(ctx, request{method: http.MethodGet, path: "/snapshots", query: q}, &p); err != nil {
 			return nil, err
 		}
+		if p.Items == nil {
+			return nil, &Error{Code: "invalid_response", Message: "the snapshot list must contain an items array"}
+		}
 		all = append(all, p.Items...)
 		if p.NextCursor == nil || *p.NextCursor == "" {
 			return all, nil

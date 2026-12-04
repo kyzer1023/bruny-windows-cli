@@ -135,6 +135,15 @@ param(
         return $hash
     }
 
+    function Get-BrunySha256([IO.Stream] $Stream) {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($sha256.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $sha256.Dispose()
+        }
+    }
+
     function Initialize-BrunyOwnedFile {
         if ('BrunyInstaller.OwnedFile' -as [type]) {
             return
@@ -625,7 +634,7 @@ namespace BrunyInstaller {
         $assetUri = Save-BrunyReleaseAsset $client $baseUri $asset $staged.Stream 256MB
         $staged.Stream.Flush($true)
         $staged.Stream.Position = 0
-        $actual = (Get-FileHash -InputStream $staged.Stream -Algorithm SHA256).Hash
+        $actual = Get-BrunySha256 $staged.Stream
         if ($actual -ne $expected) {
             throw "SHA-256 checksum mismatch for $asset. Try downloading the release again."
         }
@@ -697,7 +706,7 @@ namespace BrunyInstaller {
                         }
 
                         $previous.Stream.Position = 0
-                        $digest = (Get-FileHash -InputStream $previous.Stream -Algorithm SHA256).Hash.ToLowerInvariant()
+                        $digest = Get-BrunySha256 $previous.Stream
                         $size = $previous.Stream.Position.ToString([Globalization.CultureInfo]::InvariantCulture)
                         $record = [Text.Encoding]::ASCII.GetBytes("$($previous.Identity()) $size $digest")
 

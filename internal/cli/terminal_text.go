@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
+	"github.com/kyzer1023/bruny-windows-cli/internal/wsproto"
 )
 
 // terminalText escapes controls in data displayed beside CLI text.
@@ -26,10 +27,10 @@ func terminalText(s string) string {
 	return escaped.String()
 }
 
-// terminalErrorText escapes API diagnostics while keeping local error formatting.
+// terminalErrorText escapes server diagnostics while keeping local error formatting.
 func terminalErrorText(err error) string {
 	switch err := err.(type) {
-	case *api.Error:
+	case *api.Error, *wsproto.CloseError:
 		return terminalText(err.Error())
 	case interface{ Unwrap() []error }:
 		causes := err.Unwrap()

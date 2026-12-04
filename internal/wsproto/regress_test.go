@@ -1,10 +1,16 @@
 package wsproto
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	stdbinary "encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -233,6 +239,163 @@ func TestDetachWithBlockedOutput(t *testing.T) {
 	case <-time.After(OutputJoinTimeout + 3*time.Second):
 		t.Fatal("detach hung on blocked output")
 	}
+}
+
+func TestCancelWhileDetachingWithBlockedOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		detach func(*fakeTerm)
+	}{
+		{"escape", func(term *fakeTerm) { term.typeIn("~.") }},
+		{"stdin EOF", func(term *fakeTerm) { _ = term.w.Close() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb, d, id := setup(t)
+			fb.WS.ShellGreeting = []byte("hello")
+			term := &blockedTerm{fakeTerm: newFakeTerm(80, 24), writing: make(chan struct{}), release: make(chan struct{})}
+			defer close(term.release)
+			defer term.w.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := d.Terminal(ctx, id, term, TermOptions{Endpoint: Shell, Escape: true})
+				done <- err
+			}()
+			select {
+			case <-term.writing:
+			case <-time.After(5 * time.Second):
+				t.Fatal("terminal never received output")
+			}
+			tc.detach(term.fakeTerm)
+			if code, _ := lastSession(t, fb).ClientClose(); code != CodeNormal {
+				t.Fatalf("client close code = %d, want %d", code, CodeNormal)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Terminal error = %v, want context.Canceled", err)
+				}
+			case <-time.After(CancelBudget + 100*time.Millisecond):
+				t.Fatal("terminal did not return within the cancellation budget")
+			}
+		})
+	}
+}
+
+func TestCancelWhileDetachCloseAwaitsPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		detach func(*fakeTerm)
+	}{
+		{"escape", func(term *fakeTerm) { term.typeIn("~.") }},
+		{"stdin EOF", func(term *fakeTerm) { _ = term.w.Close() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closeSeen := make(chan struct{})
+			peerDone := make(chan error, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				peer := &withholdingClosePeer{ResponseWriter: w}
+				peerDone <- peer.waitForDisconnect(r, closeSeen)
+			}))
+			defer server.Close()
+			d := Dialer{BaseURL: server.URL, CloseTimeout: 2 * time.Second}
+			term := &blockedTerm{fakeTerm: newFakeTerm(80, 24), writing: make(chan struct{}), release: make(chan struct{})}
+			defer close(term.release)
+			defer term.w.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := d.Terminal(ctx, "box", term, TermOptions{Endpoint: Shell, Escape: true})
+				done <- err
+			}()
+			select {
+			case <-term.writing:
+			case err := <-peerDone:
+				t.Fatalf("peer failed before sending output: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("terminal never received output")
+			}
+			tc.detach(term.fakeTerm)
+			select {
+			case <-closeSeen:
+			case err := <-peerDone:
+				t.Fatalf("peer failed before receiving the close frame: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("peer never received the close frame")
+			}
+			start := time.Now()
+			cancel()
+			// Allow for Windows scheduling while checking both the close slice
+			// and the deadline shared by the close, output drain and return.
+			const schedulingSlack = 75 * time.Millisecond
+			closeDeadline := start.Add(CancelBudget*3/5 + schedulingSlack)
+			deadline := time.NewTimer(time.Until(start.Add(CancelBudget + schedulingSlack)))
+			defer deadline.Stop()
+			select {
+			case err := <-peerDone:
+				if !errors.Is(err, io.EOF) {
+					t.Fatalf("peer read after close frame = %v, want EOF", err)
+				}
+			case <-time.After(time.Until(closeDeadline)):
+				t.Fatal("client did not abort the connection within the close slice")
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Terminal error = %v, want context.Canceled", err)
+				}
+			case <-deadline.C:
+				t.Fatal("terminal did not return within the cancellation budget")
+			}
+		})
+	}
+}
+
+// Read the close frame directly so websocket.Accept's automatic reply stays unsent.
+type withholdingClosePeer struct {
+	http.ResponseWriter
+	netConn net.Conn
+	stream  *bufio.ReadWriter
+}
+
+func (p *withholdingClosePeer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, stream, err := http.NewResponseController(p.ResponseWriter).Hijack()
+	p.netConn, p.stream = conn, stream
+	return conn, stream, err
+}
+
+func (p *withholdingClosePeer) waitForDisconnect(r *http.Request, closeSeen chan<- struct{}) error {
+	conn, err := websocket.Accept(p, r, nil)
+	if err != nil {
+		return err
+	}
+	defer conn.CloseNow()
+	deadline := time.Now().Add(5 * time.Second)
+	if err := p.netConn.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	if _, _, err := conn.Read(ctx); err != nil { // initial resize
+		return err
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, []byte("hello")); err != nil {
+		return err
+	}
+	var frame [8]byte // header, mask and two-byte status
+	if _, err := io.ReadFull(p.stream, frame[:]); err != nil {
+		return err
+	}
+	code := stdbinary.BigEndian.Uint16([]byte{frame[6] ^ frame[2], frame[7] ^ frame[3]})
+	if frame[0] != 0x88 || frame[1] != 0x82 || code != CodeNormal {
+		return fmt.Errorf("expected a masked normal close, got header %x and status %d", frame[:2], code)
+	}
+	close(closeSeen)
+	_, err = p.stream.ReadByte()
+	return err
 }
 
 // errTerm fails on Read.
