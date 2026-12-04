@@ -1,8 +1,11 @@
-// Package fakebruny is an in-process TLS fake of the Bruny REST API for
-// tests (PLAN §3.1, tier T2). It follows the shapes observed live on
-// 2026-12-04 (SPEC §2.4) and can script edge cases: injected 409/503 errors
-// with Retry-After, long-polled operations (?wait=), Idempotency-Key replay,
-// pagination, trial-plan limits and locked machines.
+// Package fakebruny is an in-process TLS fake of the Bruny REST and
+// WebSocket APIs for tests (PLAN §3.1, tier T2). It follows the shapes
+// observed live on 2026-12-04 (SPEC §2.4) and can script edge cases:
+// injected 409/503 errors with Retry-After, long-polled operations
+// (?wait=), Idempotency-Key replay, pagination, trial-plan limits, locked
+// machines, and on the WebSockets pings, chunked output, close codes
+// 4000–4004, exec without {"exit"}, X-Bruny-Command-Accepted, and
+// not_running/auto_wake_off for the wake flow.
 package fakebruny
 
 import (
@@ -62,6 +65,8 @@ type Server struct {
 	MaxPage int
 	// FailNextOp makes the next operation fail with this message.
 	FailNextOp string
+	// WS scripts the WebSocket endpoints (see ws.go).
+	WS WSConfig
 
 	mu       sync.Mutex
 	seq      int
@@ -73,6 +78,11 @@ type Server struct {
 	log      []Request
 	settings settings
 	codes    int
+
+	sessions    []*WSSession
+	wsChanged   chan struct{}
+	attachStart map[string]time.Time
+	scrollback  map[string][]byte
 }
 
 type vm struct {
@@ -137,20 +147,38 @@ var Plans = []map[string]any{
 
 // New starts a TLS fake that accepts the given API keys.
 func New(keys ...string) *Server {
+	s := newServer(keys)
+	s.Server = httptest.NewTLSServer(s.routes())
+	return s
+}
+
+// NewHTTP starts a plain-http fake on loopback, for a separate process
+// (the ConPTY harness) that cannot trust the test TLS certificate. The CLI
+// allows API keys over http only to loopback addresses.
+func NewHTTP(keys ...string) *Server {
+	s := newServer(keys)
+	s.Server = httptest.NewServer(s.routes())
+	return s
+}
+
+func newServer(keys []string) *Server {
 	s := &Server{
-		Keys:       map[string]bool{},
-		OpDuration: 30 * time.Millisecond,
-		WaitUnit:   10 * time.Millisecond,
-		MaxPage:    200,
-		vms:        map[string]*vm{},
-		ops:        map[string]*op{},
-		idem:       map[string]idemEntry{},
-		settings:   settings{AutoWake: true, IdlePauseMinutes: 30, Enabled: true, CanEdit: true, IdleChoices: []int{0, 10, 20, 30, 40, 50, 60}},
+		Keys:        map[string]bool{},
+		OpDuration:  30 * time.Millisecond,
+		WaitUnit:    10 * time.Millisecond,
+		MaxPage:     200,
+		vms:         map[string]*vm{},
+		ops:         map[string]*op{},
+		idem:        map[string]idemEntry{},
+		settings:    settings{AutoWake: true, IdlePauseMinutes: 30, Enabled: true, CanEdit: true, IdleChoices: []int{0, 10, 20, 30, 40, 50, 60}},
+		WS:          WSConfig{AcceptHeaderCommand: true},
+		wsChanged:   make(chan struct{}),
+		attachStart: map[string]time.Time{},
+		scrollback:  map[string][]byte{},
 	}
 	for _, k := range keys {
 		s.Keys[k] = true
 	}
-	s.Server = httptest.NewTLSServer(s.routes())
 	return s
 }
 
@@ -329,6 +357,9 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, 200, s.settings)
 	})
 	auth("GET /v1/operations/{id}", s.getOp)
+	for _, kind := range []string{"exec", "shell", "attach", "tcp"} {
+		mux.HandleFunc("GET /v1/vms/{id}/"+kind, s.wsHandler(kind))
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not_found", "No such endpoint.")
 	})

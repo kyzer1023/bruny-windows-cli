@@ -10,23 +10,14 @@ import (
 	"path/filepath"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/kyzer1023/bruny-windows-cli/internal/console"
 )
 
 // enableVT turns on ENABLE_VIRTUAL_TERMINAL_PROCESSING for a console
-// handle and reports whether ANSI sequences will be interpreted. The mode
-// change lasts for this process's use of the console only in Windows
-// Terminal; conhost keeps it, which is harmless for output-only flags.
-func enableVT(f *os.File) bool {
-	h := windows.Handle(f.Fd())
-	var mode uint32
-	if err := windows.GetConsoleMode(h, &mode); err != nil {
-		return false
-	}
-	if mode&windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0 {
-		return true
-	}
-	return windows.SetConsoleMode(h, mode|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING|windows.ENABLE_PROCESSED_OUTPUT) == nil
-}
+// handle and reports whether ANSI sequences will be interpreted. The
+// original mode is put back by console.RestoreAll when bruny exits.
+func enableVT(f *os.File) bool { return console.EnableVT(f) }
 
 // openBrowser opens an http(s) URL with the user's default browser through
 // url.dll's FileProtocolHandler. rundll32 is run from System32 by full path

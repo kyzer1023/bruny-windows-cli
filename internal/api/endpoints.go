@@ -89,6 +89,15 @@ func (c *Client) Action(ctx context.Context, id, action string) (*VMResult, erro
 	return &r, err
 }
 
+// Wake starts a paused machine for a connection (POST /vms/{id}/wake). It
+// fails with 409 auto_wake_off when auto-wake is off for the machine. A
+// running machine gives a result without an operation.
+func (c *Client) Wake(ctx context.Context, id string) (*VMResult, error) {
+	var r VMResult
+	err := c.do(ctx, request{method: http.MethodPost, path: "/vms/" + url.PathEscape(id) + "/wake", body: struct{}{}}, &r)
+	return &r, err
+}
+
 // DeleteVM deletes a machine. The result may be empty (204).
 func (c *Client) DeleteVM(ctx context.Context, id string) (*VMResult, error) {
 	var r VMResult

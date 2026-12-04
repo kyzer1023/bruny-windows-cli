@@ -140,6 +140,13 @@ var ErrUnsafeRedirect = errors.New("the server redirected to a different address
 // since the callback may rewrite req.URL. Client.once applies it to every
 // request, so replacing Client.HTTP cannot switch it off.
 func guardRedirects(hc *http.Client, scheme, host string) *http.Client {
+	return GuardRedirects(hc, scheme, host)
+}
+
+// GuardRedirects is guardRedirects for other packages (the WebSocket
+// dialer): a copy of hc that refuses any redirect leaving scheme://host or
+// going somewhere BearerAllowed rejects.
+func GuardRedirects(hc *http.Client, scheme, host string) *http.Client {
 	if hc == nil {
 		hc = &http.Client{}
 	}
@@ -242,6 +249,11 @@ func (c *Client) once(ctx context.Context, method, u string, payload []byte, hea
 	}
 	return 0, nil
 }
+
+// DecodeError turns a non-2xx response body into an *Error, using the
+// {"error":{"code","message"}} envelope when present. The WebSocket client
+// uses it for failed upgrade requests.
+func DecodeError(status int, data []byte) *Error { return decodeError(status, data) }
 
 func decodeError(status int, data []byte) *Error {
 	var env struct {

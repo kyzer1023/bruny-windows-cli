@@ -51,6 +51,12 @@ type IO struct {
 	// Color enables ANSI styling on stdout (already false for NO_COLOR or a
 	// non-terminal).
 	Color bool
+	// OpenTerminal opens the console for ssh and attach; command (for
+	// example "attach box") is used in the mintty hint.
+	OpenTerminal func(command string) (Terminal, error)
+	// ExecOutput prepares stdout and stderr for exec output (VT processing
+	// and raw writes on a console); restore runs when exec ends.
+	ExecOutput func() (stdout, stderr io.Writer, restore func())
 }
 
 // Version is set by cmd/bruny from -ldflags.
@@ -101,6 +107,9 @@ func init() {
 		{name: "pause", aliases: []string{"stop"}, summary: "pause a machine", usage: "pause NAME [--no-wait]", run: cmdPause},
 		{name: "resume", aliases: []string{"start"}, summary: "resume a paused machine", usage: "resume NAME [--no-wait]", run: cmdResume},
 		{name: "delete", aliases: []string{"rm"}, summary: "delete a machine", usage: "delete NAME [--yes|-y] [--no-wait]", run: cmdDelete},
+		{name: "ssh", summary: "open a shell on a machine", usage: "ssh NAME [--no-wake]", run: cmdSSH},
+		{name: "exec", summary: "run a command on a machine", usage: "exec [--no-wake] NAME [--] COMMAND [ARGUMENTS...]", run: cmdExec},
+		{name: "attach", summary: "join a machine's lasting terminal session (\"~.\" leaves it running)", usage: "attach NAME [--no-wake]", run: cmdAttach},
 		{name: "set", summary: "show or change a machine's auto-pause and auto-wake", usage: "set NAME [--idle MINUTES|never|default] [--auto-wake on|off|default]", run: cmdSet},
 		{name: "version", summary: "print the version", usage: "version", run: cmdVersion},
 		{name: "help", summary: "show help for a command", usage: "help [COMMAND]", run: cmdHelp},
@@ -109,7 +118,7 @@ func init() {
 
 // notYet lists upstream commands that later phases add (PLAN §4).
 var notYet = map[string]string{
-	"ssh": "P3", "exec": "P3", "attach": "P3", "ssh-config": "P4", "push": "P5", "pull": "P5",
+	"ssh-config": "P4", "push": "P5", "pull": "P5",
 	"host": "P6", "snapshot": "P6", "snapshots": "P6", "fork": "P6", "restore": "P6", "update": "P7",
 }
 
@@ -309,8 +318,12 @@ func (e *env) load() error {
 	return nil
 }
 
+func userAgent() string {
+	return "bruny-cli/" + Version + " (" + runtime.GOOS + "; " + runtime.GOARCH + ")"
+}
+
 func (e *env) client(key string) *api.Client {
-	c := api.New(e.eff.URL, key, "bruny-cli/"+Version+" (windows; "+runtime.GOARCH+")")
+	c := api.New(e.eff.URL, key, userAgent())
 	if e.io.HTTPClient != nil {
 		c.HTTP = e.io.HTTPClient // the api client adds its redirect guard per request
 	}

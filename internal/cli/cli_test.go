@@ -31,6 +31,7 @@ type harness struct {
 	tty     bool
 	secrets []string
 	opened  []string
+	term    Terminal
 
 	mu       sync.Mutex
 	outbound []string // every request the CLI sent, to any host
@@ -101,7 +102,13 @@ func (h *harness) run(args ...string) result {
 		},
 		OpenBrowser: func(u string) error { h.opened = append(h.opened, u); return nil },
 		HTTPClient:  h.httpClient(),
-		Waiter:      &api.Waiter{Wait: 1, MinInterval: time.Millisecond, Timeout: 5 * time.Second},
+		OpenTerminal: func(string) (Terminal, error) {
+			if h.term == nil {
+				return nil, os.ErrNotExist
+			}
+			return h.term, nil
+		},
+		Waiter: &api.Waiter{Wait: 1, MinInterval: time.Millisecond, Timeout: 5 * time.Second},
 	}
 	code := Main(context.Background(), args, io)
 	return result{code, out.String(), errb.String()}
@@ -148,7 +155,7 @@ func TestUsageAndExitCodes(t *testing.T) {
 	h.run("help", "create").want(t, 0, "--size")
 	h.run("list", "-h").want(t, 0, "usage: bruny list")
 	h.run("frobnicate").want(t, 2, "unknown command")
-	h.run("exec", "box", "true").want(t, 1, "not in this build")
+	h.run("push", "box", "dir").want(t, 1, "not in this build")
 	h.run("list", "--bogus").want(t, 2, "unknown option -bogus")
 	h.run("version").want(t, 0, Version)
 	h.run("--version").want(t, 0, Version)

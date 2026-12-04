@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"golang.org/x/term"
+
+	"github.com/kyzer1023/bruny-windows-cli/internal/console"
 )
 
 func systemIO(stdin, stdout, stderr *os.File) *IO {
@@ -15,7 +18,9 @@ func systemIO(stdin, stdout, stderr *os.File) *IO {
 		return func() bool { return term.IsTerminal(int(f.Fd())) }
 	}
 	io := &IO{
-		Stdin:            stdin,
+		// A redirected stdin is read so that exec can interrupt a blocked
+		// read when the command ends (console.CancelableReader).
+		Stdin:            console.NewCancelableReader(stdin),
 		Stdout:           stdout,
 		Stderr:           stderr,
 		Getenv:           os.Getenv,
@@ -23,6 +28,14 @@ func systemIO(stdin, stdout, stderr *os.File) *IO {
 		StdoutIsTerminal: isTerm(stdout),
 		StderrIsTerminal: isTerm(stderr),
 		OpenBrowser:      openBrowser,
+		OpenTerminal: func(command string) (Terminal, error) {
+			t, err := console.Open(command)
+			if err != nil {
+				return nil, err
+			}
+			return t, nil
+		},
+		ExecOutput: func() (io.Writer, io.Writer, func()) { return console.ExecOutput(stdout, stderr) },
 	}
 	io.ReadSecret = func(ctx context.Context, prompt string) (string, error) {
 		fmt.Fprint(stderr, prompt)
