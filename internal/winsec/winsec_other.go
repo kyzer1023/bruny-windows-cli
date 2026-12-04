@@ -53,3 +53,20 @@ func CheckNotWritableByOthers(path string) error {
 	}
 	return nil
 }
+
+// CheckPrivate reports whether path is private in the strict sense
+// OpenSSH applies to private keys: a regular file (not a symlink) owned by
+// the current user or root, with no group or other permission bits.
+func CheckPrivate(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return &UnsafeError{Path: path, Who: "it", Why: "is not a regular file"}
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return &UnsafeError{Path: path, Who: "group or others", Why: "can read it"}
+	}
+	return checkOwner(fi, path)
+}

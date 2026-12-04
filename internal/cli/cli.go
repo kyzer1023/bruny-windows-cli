@@ -57,6 +57,9 @@ type IO struct {
 	// ExecOutput prepares stdout and stderr for exec output (VT processing
 	// and raw writes on a console); restore runs when exec ends.
 	ExecOutput func() (stdout, stderr io.Writer, restore func())
+	// ProxyPath is the bruny executable written into ProxyCommand
+	// (default sshcfg.ProxyPath).
+	ProxyPath func() (string, error)
 }
 
 // Version is set by cmd/bruny from -ldflags.
@@ -107,7 +110,8 @@ func init() {
 		{name: "pause", aliases: []string{"stop"}, summary: "pause a machine", usage: "pause NAME [--no-wait]", run: cmdPause},
 		{name: "resume", aliases: []string{"start"}, summary: "resume a paused machine", usage: "resume NAME [--no-wait]", run: cmdResume},
 		{name: "delete", aliases: []string{"rm"}, summary: "delete a machine", usage: "delete NAME [--yes|-y] [--no-wait]", run: cmdDelete},
-		{name: "ssh", summary: "open a shell on a machine", usage: "ssh NAME [--no-wake]", run: cmdSSH},
+		{name: "ssh", summary: "open a shell on a machine (--stdio: OpenSSH ProxyCommand)", usage: "ssh NAME [--no-wake] | ssh NAME --stdio [--port 22] [--no-wake]", run: cmdSSH},
+		{name: "ssh-config", summary: "set up OpenSSH (ssh, scp, VS Code) for your machines", usage: "ssh-config [NAME...] | ssh-config --remove NAME... | ssh-config --check", run: cmdSSHConfig},
 		{name: "exec", summary: "run a command on a machine", usage: "exec [--no-wake] NAME [--] COMMAND [ARGUMENTS...]", run: cmdExec},
 		{name: "attach", summary: "join a machine's lasting terminal session (\"~.\" leaves it running)", usage: "attach NAME [--no-wake]", run: cmdAttach},
 		{name: "set", summary: "show or change a machine's auto-pause and auto-wake", usage: "set NAME [--idle MINUTES|never|default] [--auto-wake on|off|default]", run: cmdSet},
@@ -118,7 +122,7 @@ func init() {
 
 // notYet lists upstream commands that later phases add (PLAN §4).
 var notYet = map[string]string{
-	"ssh-config": "P4", "push": "P5", "pull": "P5",
+	"push": "P5", "pull": "P5",
 	"host": "P6", "snapshot": "P6", "snapshots": "P6", "fork": "P6", "restore": "P6", "update": "P7",
 }
 
@@ -168,6 +172,22 @@ func Main(ctx context.Context, args []string, io *IO) int {
 func report(io *IO, c *command, err error) int {
 	if err == nil {
 		return ExitOK
+	}
+	// codeError comes first: its code wins over any code it wraps (ssh
+	// --stdio exits 255 even when interrupted while waking). A wrapped
+	// silentExit has already said what happened, so nothing more is printed.
+	var ce *codeError
+	if errors.As(err, &ce) {
+		var se *silentExit
+		if errors.As(ce.err, &se) {
+			return ce.code
+		}
+		msg := friendly(ce.err)
+		if errors.Is(ce.err, context.Canceled) {
+			msg = "interrupted"
+		}
+		fmt.Fprintln(io.Stderr, "bruny: "+msg)
+		return ce.code
 	}
 	var se *silentExit
 	if errors.As(err, &se) {

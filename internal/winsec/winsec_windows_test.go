@@ -336,3 +336,220 @@ func TestReadPrivateFileTooLarge(t *testing.T) {
 		t.Fatalf("exact: %d bytes, %v", len(b), err)
 	}
 }
+
+// WriteFileAtomicKeepACL keeps the replaced file's DACL: an explicit
+// protected DACL with an extra read-only entry stays exactly as it was,
+// and an inherited (unprotected) DACL stays inherited.
+func TestWriteFileAtomicKeepACL(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".ssh")
+	if err := MkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenSafeDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	// A new file is private.
+	if err := d.WriteFileAtomicKeepACL("config", []byte("a\n")); err != nil {
+		t.Fatal(err)
+	}
+	wantPrivate(t, filepath.Join(dir, "config"), false)
+
+	// Inherited from the folder: stays inherited.
+	p := filepath.Join(dir, "inherited")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := Inspect(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteFileAtomicKeepACL("inherited", []byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	after, err := Inspect(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Protected || len(after.ACEs) != len(before.ACEs) {
+		t.Fatalf("inherited DACL changed: before %+v after %+v", before, after)
+	}
+	for _, a := range after.ACEs {
+		if a.Flags&windows.INHERITED_ACE == 0 {
+			t.Fatalf("ACE for %s is no longer inherited: %+v", a.SID, after)
+		}
+	}
+
+	// Protected with an extra read-only entry for Users: kept as is.
+	p = filepath.Join(dir, "custom")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user, _ := CurrentUserSID()
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user + ")(A;;FA;;;SY)(A;;FR;;;BU)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, _ = Inspect(p)
+	if err := d.WriteFileAtomicKeepACL("custom", []byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	after, _ = Inspect(p)
+	if !after.Protected || len(after.ACEs) != 3 {
+		t.Fatalf("custom DACL not kept: %+v", after)
+	}
+	for i := range before.ACEs {
+		if before.ACEs[i] != after.ACEs[i] {
+			t.Fatalf("ACE %d changed: %+v -> %+v", i, before.ACEs[i], after.ACEs[i])
+		}
+	}
+	if b, _ := os.ReadFile(p); string(b) != "y" {
+		t.Fatalf("content %q", b)
+	}
+	if err := CheckPrivate(p); err == nil {
+		t.Fatal("CheckPrivate accepted a file Users can read")
+	}
+
+	// A file others can change is refused, and left alone.
+	icacls(t, p, "/grant", "*S-1-1-0:M")
+	if err := d.WriteFileAtomicKeepACL("custom", []byte("z")); err == nil {
+		t.Fatal("replaced a file everyone can modify")
+	}
+	if b, _ := os.ReadFile(p); string(b) != "y" {
+		t.Fatalf("content changed to %q", b)
+	}
+	if ok, err := d.Exists("custom"); !ok || err != nil {
+		t.Fatalf("Exists = %v, %v", ok, err)
+	}
+	if ok, err := d.Exists("nope"); ok || err != nil {
+		t.Fatalf("Exists(missing) = %v, %v", ok, err)
+	}
+}
+
+func TestCheckPrivate(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "key")
+	if err := WriteFileAtomic(p, []byte("k"), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPrivate(p); err != nil {
+		t.Fatalf("private file refused: %v", err)
+	}
+	icacls(t, p, "/grant", "*S-1-5-32-545:R")
+	if err := CheckPrivate(p); err == nil {
+		t.Fatal("accepted a key Users can read")
+	}
+	if err := Restrict(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPrivate(p); err != nil {
+		t.Fatalf("after Restrict: %v", err)
+	}
+	if err := CheckPrivate(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+// Regression (review #2): a key whose DACL is not protected (inherited
+// entries apply) or grants others read access is repaired through the
+// handle it is read from: afterwards its DACL is protected and private.
+func TestReadKeyFileRepairsDACL(t *testing.T) {
+	d, dir := openTestDir(t)
+	key := filepath.Join(dir, "id_ed25519")
+	// os.WriteFile gives the file only the folder's inherited entries.
+	if err := os.WriteFile(key, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sec, err := Inspect(key); err != nil || sec.Protected {
+		t.Fatalf("setup: protected=%v %v", sec != nil && sec.Protected, err)
+	}
+	if err := CheckPrivate(key); err == nil {
+		t.Fatal("CheckPrivate accepted an unprotected (inherited) DACL")
+	}
+	b, repaired, err := d.ReadKeyFile("id_ed25519")
+	if err != nil || !repaired || string(b) != "secret" {
+		t.Fatalf("ReadKeyFile = %q, %v, %v", b, repaired, err)
+	}
+	wantPrivate(t, key, false)
+	if err := CheckPrivate(key); err != nil {
+		t.Fatal(err)
+	}
+	// Already private: nothing to repair.
+	if _, repaired, err := d.ReadKeyFile("id_ed25519"); err != nil || repaired {
+		t.Fatalf("second read: repaired=%v %v", repaired, err)
+	}
+	// Inheritance turned back on, plus a read grant for Users.
+	icacls(t, key, "/inheritance:e")
+	icacls(t, key, "/grant", "*S-1-5-32-545:R")
+	if _, repaired, err := d.ReadKeyFile("id_ed25519"); err != nil || !repaired {
+		t.Fatalf("after grant: repaired=%v %v", repaired, err)
+	}
+	wantPrivate(t, key, false)
+	// A key others can change is refused, not repaired: its content cannot
+	// be trusted.
+	icacls(t, key, "/grant", "*S-1-1-0:M")
+	if _, _, err := d.ReadKeyFile("id_ed25519"); err == nil {
+		t.Fatal("read a key everyone can modify")
+	}
+	if _, _, err := d.ReadKeyFile("missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+// Regression (review #2 re-review): a key that is already private is read
+// without asking for WRITE_DAC, so a read-only key whose access list the
+// user may not change (owned by Administrators, say) still reads. Only a
+// repair opens a second handle with WRITE_DAC. The hook refuses WRITE_DAC
+// the way Windows does for such a file.
+func TestReadKeyFileNeedsWriteDACOnlyToRepair(t *testing.T) {
+	d, dir := openTestDir(t)
+	if err := d.WriteFileAtomic("id_ed25519", []byte("secret")); err != nil {
+		t.Fatal(err)
+	}
+	var requests []uint32
+	testOpenChild = func(name string, access uint32) error {
+		requests = append(requests, access)
+		if access&windows.WRITE_DAC != 0 {
+			return windows.ERROR_ACCESS_DENIED
+		}
+		return nil
+	}
+	t.Cleanup(func() { testOpenChild = nil })
+
+	b, repaired, err := d.ReadKeyFile("id_ed25519")
+	if err != nil || repaired || string(b) != "secret" {
+		t.Fatalf("private key without WRITE_DAC: %q %v %v", b, repaired, err)
+	}
+	if len(requests) != 1 || requests[0]&windows.WRITE_DAC != 0 {
+		t.Fatalf("access requested: %#x", requests)
+	}
+
+	// A key that needs a repair, and WRITE_DAC is refused: an error, and
+	// the key is not read.
+	key := filepath.Join(dir, "id_ed25519")
+	icacls(t, key, "/grant", "*S-1-5-32-545:R")
+	requests = nil
+	if b, _, err := d.ReadKeyFile("id_ed25519"); err == nil || !errors.Is(err, windows.ERROR_ACCESS_DENIED) || b != nil {
+		t.Fatalf("repair without WRITE_DAC: %q %v", b, err)
+	}
+	if len(requests) != 2 || requests[1]&windows.WRITE_DAC == 0 {
+		t.Fatalf("access requested: %#x", requests)
+	}
+
+	// WRITE_DAC allowed: repaired through the second handle.
+	testOpenChild = func(string, uint32) error { return nil }
+	b, repaired, err = d.ReadKeyFile("id_ed25519")
+	if err != nil || !repaired || string(b) != "secret" {
+		t.Fatalf("repair: %q %v %v", b, repaired, err)
+	}
+	wantPrivate(t, key, false)
+}

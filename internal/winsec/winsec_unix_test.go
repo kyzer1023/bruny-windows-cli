@@ -275,3 +275,76 @@ func TestReadPrivateFileTooLargePOSIX(t *testing.T) {
 
 // asMode converts to Stat_t.Mode's type (uint32 on Linux, uint16 on macOS).
 func asMode[T ~uint16 | ~uint32](_ T, m uint32) T { return T(m) }
+
+func TestWriteFileAtomicKeepACLUnix(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".ssh")
+	if err := MkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenSafeDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.WriteFileAtomicKeepACL("config", []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "config")
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("new file mode %v", fi.Mode())
+	}
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteFileAtomicKeepACL("config", []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o644 {
+		t.Fatalf("mode not kept: %v", fi.Mode())
+	}
+	if err := os.Chmod(p, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteFileAtomicKeepACL("config", []byte("c")); err == nil {
+		t.Fatal("replaced a world-writable file")
+	}
+	if ok, err := d.Exists("config"); !ok || err != nil {
+		t.Fatalf("Exists: %v %v", ok, err)
+	}
+	if err := CheckPrivate(p); err == nil {
+		t.Fatal("CheckPrivate accepted 0666")
+	}
+	_ = os.Chmod(p, 0o600)
+	if err := CheckPrivate(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Regression (review #2, POSIX): a group- or world-readable key is made
+// 0600 with fchmod on the descriptor it is read from.
+func TestReadKeyFileRepairsModeUnix(t *testing.T) {
+	d, dir := openTestDir(t)
+	key := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(key, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(key, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, repaired, err := d.ReadKeyFile("id_ed25519")
+	if err != nil || !repaired || string(b) != "secret" {
+		t.Fatalf("ReadKeyFile = %q, %v, %v", b, repaired, err)
+	}
+	if fi, err := os.Stat(key); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v %v", fi.Mode(), err)
+	}
+	if _, repaired, err := d.ReadKeyFile("id_ed25519"); err != nil || repaired {
+		t.Fatalf("second read: %v %v", repaired, err)
+	}
+	if err := os.Chmod(key, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.ReadKeyFile("id_ed25519"); err == nil {
+		t.Fatal("read a world-writable key")
+	}
+}

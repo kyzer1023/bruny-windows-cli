@@ -414,6 +414,18 @@ func waitMsgs(t *testing.T, fb *fakebruny.Server, n int) []fakebruny.WSMsg {
 	return msgs
 }
 
+// waitOutput waits until the terminal shows exactly want.
+func waitOutput(t *testing.T, term *fakeTerm, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for term.Output() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("terminal shows %q, want %q", term.Output(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestShellResizeFirstThenKeys(t *testing.T) {
 	fb, d, id := setup(t)
 	fb.WS.ShellGreeting = []byte("$ ")
@@ -560,6 +572,9 @@ func TestAttachNotesAndEnd(t *testing.T) {
 	waitMsgs(t, fb, 1)
 	term.typeIn("echo hi\r")
 	waitMsgs(t, fb, 2)
+	// The greeting must reach the terminal before detaching, or ~. can
+	// race it (CI flake).
+	waitOutput(t, term, "hello\r\n")
 	term.typeIn("~.")
 	if r := <-done; !r.Detached {
 		t.Fatalf("%+v", r)
@@ -580,6 +595,7 @@ func TestAttachNotesAndEnd(t *testing.T) {
 		done2 <- r
 	}()
 	waitMsgs(t, fb, 1)
+	waitOutput(t, term2, "echo hi\rhello\r\n")
 	close(end)
 	if r := <-done2; !r.Ended {
 		t.Fatalf("%+v", r)

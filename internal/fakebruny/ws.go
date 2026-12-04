@@ -29,7 +29,9 @@ import (
 //   - attach first sends the OSC 5379 session header (split across three
 //     frames), then the machine's scrollback, then behaves like shell;
 //     {"end":true} closes with 4000.
-//   - tcp echoes binary data and closes with 1000 after {"eof":true}.
+//   - tcp echoes binary data and closes with 1000 after {"eof":true}, or,
+//     after EnableSSH, carries an SSH connection to the fake's SSH server
+//     (see sshd.go).
 
 // WSMsg is one message a client sent.
 type WSMsg struct {
@@ -265,6 +267,7 @@ func (s *Server) wsHandler(kind string) http.HandlerFunc {
 		v, ok := s.vms[r.PathValue("id")]
 		running := ok && v.Status == "running"
 		cfg := s.WS
+		sshd := s.sshd
 		s.mu.Unlock()
 		if !ok {
 			writeErr(w, 404, "not_found", "Not found.")
@@ -335,12 +338,29 @@ func (s *Server) wsHandler(kind string) http.HandlerFunc {
 		}
 		switch kind {
 		case "exec":
+			if sshd != nil {
+				prev := cfg.Exec
+				if prev == nil {
+					prev = RunExec
+				}
+				vmID := sess.VMID
+				cfg.Exec = func(cmd string, stdin []byte) ExecResult {
+					if res, ok := sshd.execHook(vmID, cmd, stdin); ok {
+						return res
+					}
+					return prev(cmd, stdin)
+				}
+			}
 			s.execSession(sess, cfg)
 		case "shell":
 			s.termSession(sess, cfg, false)
 		case "attach":
 			s.termSession(sess, cfg, true)
 		case "tcp":
+			if sshd != nil {
+				sshd.bridge(sess)
+				return
+			}
 			tcpSession(sess)
 		}
 	}
@@ -516,3 +536,8 @@ func tcpSession(ss *WSSession) {
 		}
 	}
 }
+
+// EchoTCP is the default tcp behaviour (echo, close 1000 after
+// {"eof":true}), for WSConfig.Handlers["tcp"] when EnableSSH is on but a
+// test wants the plain echo.
+func EchoTCP(ss *WSSession) { tcpSession(ss) }

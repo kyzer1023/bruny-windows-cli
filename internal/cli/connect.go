@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,18 +186,48 @@ func cmdSSH(ctx context.Context, e *env, args []string) error {
 	fs := newFlags("ssh")
 	noWake := fs.Bool("no-wake", false, "fail instead of waking a paused machine")
 	stdio := fs.Bool("stdio", false, "relay the machine's SSH port on stdin/stdout (OpenSSH ProxyCommand)")
-	port := fs.Int("port", wsproto.DefaultTCPPort, "port for --stdio")
+	port := fs.String("port", strconv.Itoa(wsproto.DefaultTCPPort), "port for --stdio")
+	// With --stdio, bruny is ssh's ProxyCommand: every failure goes to
+	// stderr (ssh shows it) and exits 255, and stdout carries only the
+	// tunnel.
+	proxyMode := false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--stdio" || a == "-stdio" || strings.HasPrefix(a, "--stdio=") || strings.HasPrefix(a, "-stdio=") {
+			proxyMode = true
+		}
+	}
 	pos, err := parse(e, "ssh", fs, args)
 	if err != nil {
+		if proxyMode && !errors.Is(err, flag.ErrHelp) {
+			return &codeError{ExitProxy, err}
+		}
 		return err
+	}
+	portSet := false
+	fs.Visit(func(f *flag.Flag) { portSet = portSet || f.Name == "port" })
+	if *stdio {
+		ref, err := oneName("ssh", pos)
+		if err != nil {
+			return &codeError{ExitProxy, err}
+		}
+		p, perr := strconv.Atoi(strings.TrimSpace(*port))
+		if perr != nil || p < 1 || p > 65535 {
+			return &codeError{ExitProxy, fmt.Errorf("--port %q is not a port number (1-65535)", *port)}
+		}
+		if err := e.sshStdio(ctx, ref, p, *noWake); err != nil {
+			return &codeError{ExitProxy, err}
+		}
+		return nil
+	}
+	if portSet {
+		return usagef("ssh", "--port only applies with --stdio")
 	}
 	ref, err := oneName("ssh", pos)
 	if err != nil {
 		return err
-	}
-	if *stdio {
-		_ = port
-		return errors.New("ssh --stdio (the OpenSSH ProxyCommand transport) is not in this build yet; it arrives with ssh-config (planned for P4)")
 	}
 	c, err := e.authed()
 	if err != nil {

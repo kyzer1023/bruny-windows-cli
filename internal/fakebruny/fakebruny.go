@@ -83,6 +83,7 @@ type Server struct {
 	wsChanged   chan struct{}
 	attachStart map[string]time.Time
 	scrollback  map[string][]byte
+	sshd        *SSHD
 }
 
 type vm struct {

@@ -208,13 +208,6 @@ func TestSSHEscapeDetach(t *testing.T) {
 	h.run("ssh", "box").want(t, 0, "Connection to box closed.")
 }
 
-func TestSSHStdioIsStubbed(t *testing.T) {
-	h := newHarness(t)
-	h.signIn()
-	h.fb.AddVM("box", "default-4g")
-	h.run("ssh", "box", "--stdio").want(t, 1, "planned for P4")
-}
-
 func TestAttachNewThenResumed(t *testing.T) {
 	h := newHarness(t)
 	h.signIn()

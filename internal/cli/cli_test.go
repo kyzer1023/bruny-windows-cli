@@ -22,6 +22,9 @@ import (
 
 const testKey = "abx_cli_test"
 
+// testProxy is the bruny path written into ProxyCommand by tests.
+const testProxy = "C:/Program Files/bruny/bruny.exe"
+
 type harness struct {
 	t       *testing.T
 	fb      *fakebruny.Server
@@ -32,6 +35,8 @@ type harness struct {
 	secrets []string
 	opened  []string
 	term    Terminal
+	// ctx, when set, is the context commands run with (for interrupts).
+	ctx context.Context
 
 	mu       sync.Mutex
 	outbound []string // every request the CLI sent, to any host
@@ -108,9 +113,14 @@ func (h *harness) run(args ...string) result {
 			}
 			return h.term, nil
 		},
-		Waiter: &api.Waiter{Wait: 1, MinInterval: time.Millisecond, Timeout: 5 * time.Second},
+		Waiter:    &api.Waiter{Wait: 1, MinInterval: time.Millisecond, Timeout: 5 * time.Second},
+		ProxyPath: func() (string, error) { return testProxy, nil },
 	}
-	code := Main(context.Background(), args, io)
+	ctx := h.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	code := Main(ctx, args, io)
 	return result{code, out.String(), errb.String()}
 }
 

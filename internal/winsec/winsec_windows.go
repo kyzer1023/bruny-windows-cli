@@ -404,11 +404,20 @@ func OpenSafeDir(dir string) (*SafeDir, error) {
 // Close releases the directory.
 func (d *SafeDir) Close() error { return windows.CloseHandle(d.h) }
 
+// testOpenChild, when set by a test, sees every openChild request and can
+// refuse it (to simulate a file the user may not open that way).
+var testOpenChild func(name string, access uint32) error
+
 // openChild opens name inside d without following links and confirms,
 // from the handle, that the object really lives in d.
 func (d *SafeDir) openChild(name string, access, share uint32) (windows.Handle, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
 		return 0, fmt.Errorf("invalid file name %q", name)
+	}
+	if testOpenChild != nil {
+		if err := testOpenChild(name, access); err != nil {
+			return 0, &os.PathError{Op: "CreateFile", Path: filepath.Join(d.name, name), Err: err}
+		}
 	}
 	full := d.path + `\` + name
 	h, err := openNoFollow(full, access, share)
@@ -490,4 +499,334 @@ func CurrentUserSID() (string, error) {
 		return "", err
 	}
 	return user.String(), nil
+}
+
+// Exists reports whether name exists in d (a link counts; it is not
+// followed).
+func (d *SafeDir) Exists(name string) (bool, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
+		return false, fmt.Errorf("invalid file name %q", name)
+	}
+	h, err := openNoFollow(d.path+`\`+name, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	var ue *UnsafeError
+	if errors.As(err, &ue) {
+		return true, nil // a link or junction: it exists
+	}
+	if err != nil {
+		return false, err
+	}
+	windows.CloseHandle(h)
+	return true, nil
+}
+
+// WriteFileAtomicKeepACL writes name in d atomically, like WriteFileAtomic,
+// but when name already exists the new file gets the old file's DACL (and
+// its protected or inherited state), so editing a file does not change who
+// can read it. The old file must pass the privacy rule; the new file is
+// checked again before it replaces the old one. A new file is private.
+func (d *SafeDir) WriteFileAtomicKeepACL(name string, data []byte) (err error) {
+	if name == "" || strings.ContainsAny(name, `\/:`) {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	h, err := d.openChild(name, windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	if errors.Is(err, os.ErrNotExist) {
+		return d.WriteFileAtomic(name, data)
+	}
+	if err != nil {
+		return err
+	}
+	shown := filepath.Join(d.name, name)
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	windows.CloseHandle(h)
+	if err != nil {
+		return &os.PathError{Op: "GetSecurityInfo", Path: shown, Err: err}
+	}
+	if err := checkDescriptor(sd, shown); err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return &os.PathError{Op: "GetSecurityDescriptorDacl", Path: shown, Err: err}
+	}
+	ctl, _, err := sd.Control()
+	if err != nil {
+		return err
+	}
+	tmp := d.path + `\.` + name + ".tmp-" + randHex(6)
+	f, err := createNew(tmp, true)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION)
+	if ctl&windows.SE_DACL_PROTECTED != 0 {
+		info |= windows.PROTECTED_DACL_SECURITY_INFORMATION
+	} else {
+		info |= windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+	}
+	if err = windows.SetNamedSecurityInfo(tmp, windows.SE_FILE_OBJECT, info, nil, nil, dacl, nil); err != nil {
+		err = &os.PathError{Op: "SetNamedSecurityInfo", Path: tmp, Err: err}
+		return err
+	}
+	if err = CheckNotWritableByOthers(tmp); err != nil {
+		return err
+	}
+	return ReplaceFile(tmp, d.path+`\`+name)
+}
+
+// CheckPrivate reports whether path is private in the strict sense
+// OpenSSH applies to private keys: owned by the current user, SYSTEM or
+// Administrators, a protected DACL (no inherited entries), and no
+// access-allowed entry for anyone else (reading included). It does not
+// follow links.
+func CheckPrivate(path string) error {
+	h, err := openNoFollow(path, windows.READ_CONTROL,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return &os.PathError{Op: "GetSecurityInfo", Path: path, Err: err}
+	}
+	sec, err := describe(sd)
+	if err != nil {
+		return err
+	}
+	if err := checkSecurity(sec, path); err != nil {
+		return err
+	}
+	if err := checkStrict(sec, path); err != nil {
+		return err
+	}
+	if !sec.Protected {
+		return &UnsafeError{Path: path, Who: "inherited permissions", Why: "apply to it (its access list is not protected)"}
+	}
+	return nil
+}
+
+// LockName is the lock file SafeDir.Lock uses.
+const LockName = ".bruny.lock"
+
+// Lock takes an exclusive lock on d (LockFileEx on LockName inside it),
+// waiting for other processes that hold it, and returns the function that
+// releases it. Read-merge-replace updates of files in d run under it so
+// concurrent bruny processes cannot lose each other's changes.
+func (d *SafeDir) Lock() (func(), error) {
+	sa, err := privateSA(false)
+	if err != nil {
+		return nil, err
+	}
+	full := d.path + `\` + LockName
+	p, err := windows.UTF16PtrFromString(full)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, sa, windows.OPEN_ALWAYS,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "CreateFile", Path: full, Err: err}
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		windows.CloseHandle(h)
+		return nil, &UnsafeError{Path: full, Who: "it", Why: "is not a plain file"}
+	}
+	ol := new(windows.Overlapped)
+	if err := windows.LockFileEx(h, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ol); err != nil {
+		windows.CloseHandle(h)
+		return nil, &os.PathError{Op: "LockFileEx", Path: full, Err: err}
+	}
+	return func() {
+		_ = windows.UnlockFileEx(h, 0, 1, 0, ol)
+		windows.CloseHandle(h)
+	}, nil
+}
+
+// CreateFileExclusive publishes name in d with data only if name does not
+// exist yet: the data is written privately to a temporary file, flushed,
+// and moved into place without replacing (MoveFileEx without
+// MOVEFILE_REPLACE_EXISTING). If name exists, the result wraps os.ErrExist
+// and the existing file is untouched. Readers never see a partial file.
+func (d *SafeDir) CreateFileExclusive(name string, data []byte) (err error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	tmp := d.path + `\.` + name + ".tmp-" + randHex(6)
+	f, err := createNew(tmp, true)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	from, _ := windows.UTF16PtrFromString(tmp)
+	to, err := windows.UTF16PtrFromString(d.path + `\` + name)
+	if err != nil {
+		return err
+	}
+	if err = windows.MoveFileEx(from, to, windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_FILE_EXISTS) {
+			err = &os.PathError{Op: "create", Path: filepath.Join(d.name, name), Err: os.ErrExist}
+			return err
+		}
+		err = &os.LinkError{Op: "MoveFileEx", Old: tmp, New: d.path + `\` + name, Err: err}
+		return err
+	}
+	return nil
+}
+
+// ReadKeyFile reads a private key from d, opened without following links.
+// The owner must be the user, SYSTEM or Administrators, and nobody else
+// may be able to change it (its content could not be trusted).
+//
+// The file is first opened for reading only (GENERIC_READ, which includes
+// READ_CONTROL), so a key that is already private reads even when the user
+// may not change its access list (an Administrators-owned, read-only key).
+// Only if the DACL is not protected (inherited entries apply) or grants
+// anyone else access is a second handle opened with WRITE_DAC; it is
+// checked to be the same file (volume and file id, which cannot change:
+// the first handle, still open, does not share delete, so the file cannot
+// be renamed or replaced), its owner and DACL are checked again, the
+// private DACL is applied through it, and the key is read through it.
+// repaired reports that.
+func (d *SafeDir) ReadKeyFile(name string) (data []byte, repaired bool, err error) {
+	shown := filepath.Join(d.name, name)
+	h, err := d.openChild(name, windows.GENERIC_READ, windows.FILE_SHARE_READ)
+	if err != nil {
+		return nil, false, err
+	}
+	f := os.NewFile(uintptr(h), shown)
+	defer f.Close()
+	sec, err := handleSecurity(h, shown)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := checkSecurity(sec, shown); err != nil {
+		return nil, false, err
+	}
+	if checkStrict(sec, shown) == nil && sec.Protected {
+		data, err = readLimited(f, shown)
+		return data, false, err
+	}
+
+	rh, err := d.openChild(name, windows.GENERIC_READ|windows.WRITE_DAC, windows.FILE_SHARE_READ)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s is not private, and bruny cannot fix its permissions: %w", shown, err)
+	}
+	rf := os.NewFile(uintptr(rh), shown)
+	defer rf.Close()
+	if same, err := sameFile(h, rh); err != nil || !same {
+		return nil, false, fmt.Errorf("%s moved while bruny was opening it; try again", shown)
+	}
+	rsec, err := handleSecurity(rh, shown)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := checkSecurity(rsec, shown); err != nil {
+		return nil, false, err
+	}
+	_, acl, err := privateACL(false)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := windows.SetSecurityInfo(rh, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
+		return nil, false, &os.PathError{Op: "SetSecurityInfo", Path: shown, Err: err}
+	}
+	if err := checkHandle(rh, shown); err != nil {
+		return nil, true, err
+	}
+	data, err = readLimited(rf, shown)
+	return data, true, err
+}
+
+func handleSecurity(h windows.Handle, path string) (*Security, error) {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, &os.PathError{Op: "GetSecurityInfo", Path: path, Err: err}
+	}
+	return describe(sd)
+}
+
+// sameFile reports whether two handles are the same file.
+func sameFile(a, b windows.Handle) (bool, error) {
+	var ia, ib windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(a, &ia); err != nil {
+		return false, err
+	}
+	if err := windows.GetFileInformationByHandle(b, &ib); err != nil {
+		return false, err
+	}
+	return ia.VolumeSerialNumber == ib.VolumeSerialNumber && ia.FileIndexHigh == ib.FileIndexHigh && ia.FileIndexLow == ib.FileIndexLow, nil
+}
+
+// checkStrict refuses any access-allowed entry for anyone but the user,
+// SYSTEM and Administrators (reading included).
+func checkStrict(sec *Security, path string) error {
+	user, err := CurrentUserSID()
+	if err != nil {
+		return err
+	}
+	trusted := map[string]bool{user: true, "S-1-5-18": true, "S-1-5-32-544": true}
+	for _, a := range sec.ACEs {
+		if a.Flags&windows.INHERIT_ONLY_ACE != 0 || denyOnly[a.Type] {
+			continue
+		}
+		if !trusted[a.SID] && a.Mask != 0 {
+			return &UnsafeError{Path: path, Who: accountName(a.SID), Why: "can read it"}
+		}
+	}
+	return nil
+}
+
+// RemoveFile deletes name from d (DeleteFile removes a link itself, never
+// its target). A missing file is not an error.
+func (d *SafeDir) RemoveFile(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `\/:`) {
+		return fmt.Errorf("invalid file name %q", name)
+	}
+	p, err := windows.UTF16PtrFromString(d.path + `\` + name)
+	if err != nil {
+		return err
+	}
+	if err := windows.DeleteFile(p); err != nil && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return &os.PathError{Op: "DeleteFile", Path: filepath.Join(d.name, name), Err: err}
+	}
+	return nil
 }
