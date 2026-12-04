@@ -57,6 +57,11 @@ type Server struct {
 	// Trial makes the account a Trial account (plans with trial=false are
 	// refused with 402 trial_type).
 	Trial bool
+	// SnapshotsOff disables snapshot, fork and restore routes for the account.
+	SnapshotsOff bool
+	// ForkCapacity caps the machines a fork request can provision. Zero means
+	// every requested machine can be provisioned.
+	ForkCapacity int
 	// OpDuration is how long an operation takes from creation to success.
 	OpDuration time.Duration
 	// WaitUnit is the length of one "second" in ?wait=N (tests shrink it).
@@ -68,16 +73,19 @@ type Server struct {
 	// WS scripts the WebSocket endpoints (see ws.go).
 	WS WSConfig
 
-	mu       sync.Mutex
-	seq      int
-	vms      map[string]*vm
-	order    []string // creation order, oldest first
-	ops      map[string]*op
-	idem     map[string]idemEntry
-	faults   []*Fault
-	log      []Request
-	settings settings
-	codes    int
+	mu            sync.Mutex
+	seq           int
+	vms           map[string]*vm
+	order         []string // creation order, oldest first
+	ops           map[string]*op
+	idem          map[string]idemEntry
+	faults        []*Fault
+	log           []Request
+	settings      settings
+	codes         int
+	links         map[string]*hostLink
+	snapshots     map[string]*snapshot
+	snapshotOrder []string // creation order, oldest first
 
 	sessions    []*WSSession
 	wsChanged   chan struct{}
@@ -107,17 +115,16 @@ type vm struct {
 	EffIdle          int     `json:"effective_idle_pause_minutes"`
 	EffAutoWake      bool    `json:"effective_auto_wake"`
 	PausedReason     *string `json:"paused_reason"`
+	ParentSnapshotID string  `json:"parent_snapshot_id,omitempty"`
 }
 
 type op struct {
-	ID      string  `json:"id"`
-	Kind    string  `json:"kind"`
-	Status  string  `json:"status"`
-	Error   *string `json:"error"`
-	doneAt  time.Time
-	failMsg string
-	apply   func()
-	done    chan struct{}
+	ID        string  `json:"id"`
+	Kind      string  `json:"kind"`
+	Status    string  `json:"status"`
+	Error     *string `json:"error"`
+	onFailure func(string)
+	done      chan struct{}
 }
 
 type idemEntry struct {
@@ -171,6 +178,8 @@ func newServer(keys []string) *Server {
 		vms:         map[string]*vm{},
 		ops:         map[string]*op{},
 		idem:        map[string]idemEntry{},
+		links:       map[string]*hostLink{},
+		snapshots:   map[string]*snapshot{},
 		settings:    settings{AutoWake: true, IdlePauseMinutes: 30, Enabled: true, CanEdit: true, IdleChoices: []int{0, 10, 20, 30, 40, 50, 60}},
 		WS:          WSConfig{AcceptHeaderCommand: true},
 		wsChanged:   make(chan struct{}),
@@ -264,20 +273,22 @@ func (s *Server) newVM(name, plan, region, image, starter string) *vm {
 }
 
 func (s *Server) newOp(kind string, apply func()) *op {
-	o := &op{ID: s.nextID(), Kind: kind, Status: "queued", doneAt: time.Now().Add(s.OpDuration), apply: apply, done: make(chan struct{})}
-	if s.FailNextOp != "" {
-		o.failMsg, s.FailNextOp = s.FailNextOp, ""
-	}
+	o := &op{ID: s.nextID(), Kind: kind, Status: "queued", done: make(chan struct{})}
+	failMsg := s.FailNextOp
+	s.FailNextOp = ""
 	s.ops[o.ID] = o
 	time.AfterFunc(s.OpDuration, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if o.failMsg != "" {
-			o.Status, o.Error = "failed", &o.failMsg
+		if failMsg != "" {
+			o.Status, o.Error = "failed", &failMsg
+			if o.onFailure != nil {
+				o.onFailure(failMsg)
+			}
 		} else {
 			o.Status = "succeeded"
-			if o.apply != nil {
-				o.apply()
+			if apply != nil {
+				apply()
 			}
 		}
 		close(o.done)
@@ -337,7 +348,7 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, 200, map[string]any{
 			"account":  acct,
 			"accounts": []any{map[string]any{"id": accountID, "name": "Jane's account", "kind": "personal", "role": "owner"}},
-			"user":     map[string]any{"id": "bbbbbbbb-0000-4000-8000-000000000002", "account_id": accountID, "email": "jane@example.com", "role": "owner"},
+			"user":     map[string]any{"id": fakeUserID, "account_id": accountID, "email": fakeUserEmail, "role": "owner"},
 		})
 	})
 	auth("GET /v1/vms", s.listVMs)
@@ -352,6 +363,18 @@ func (s *Server) routes() http.Handler {
 	auth("DELETE /v1/vms/{id}", s.withVM(s.deleteVM))
 	auth("POST /v1/vms/{id}/actions", s.withVM(s.action))
 	auth("POST /v1/vms/{id}/wake", s.withVM(s.wake))
+	auth("GET /v1/links", s.listLinks)
+	auth("POST /v1/vms/{id}/links", s.createLink)
+	auth("PATCH /v1/links/{id}", s.patchLink)
+	auth("DELETE /v1/links/{id}", s.deleteLink)
+	auth("GET /v1/snapshots", s.withSnapshots(s.listSnapshots))
+	auth("POST /v1/vms/{id}/snapshots", s.withSnapshots(s.createSnapshot))
+	auth("GET /v1/snapshots/{id}", s.withSnapshots(s.getSnapshot))
+	auth("PATCH /v1/snapshots/{id}", s.withSnapshots(s.patchSnapshot))
+	auth("DELETE /v1/snapshots/{id}", s.withSnapshots(s.deleteSnapshot))
+	auth("POST /v1/vms/{id}/fork", s.withSnapshots(s.fork(false)))
+	auth("POST /v1/snapshots/{id}/fork", s.withSnapshots(s.fork(true)))
+	auth("POST /v1/vms/{id}/restore", s.withSnapshots(s.restoreVM))
 	auth("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -413,56 +436,48 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 func (s *Server) listVMs(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 || limit > s.MaxPage {
-		limit = s.MaxPage
-	}
-	start := 0
-	if c := r.URL.Query().Get("cursor"); c != "" {
-		n, err := strconv.Atoi(strings.TrimPrefix(c, "cur_"))
-		if err != nil || !strings.HasPrefix(c, "cur_") || n < 0 {
-			writeErr(w, 400, "invalid_cursor", "That cursor is not valid.")
-			return
-		}
-		start = n
-	}
 	// Newest first.
-	ids := make([]string, 0, len(s.order))
+	items := []*vm{}
 	for i := len(s.order) - 1; i >= 0; i-- {
-		if _, ok := s.vms[s.order[i]]; ok {
-			ids = append(ids, s.order[i])
+		if v := s.vms[s.order[i]]; v != nil {
+			items = append(items, v)
 		}
 	}
-	items := []any{}
-	end := min(start+limit, len(ids))
-	for _, id := range ids[min(start, len(ids)):end] {
-		items = append(items, s.vms[id])
+	start, end, next, ok := s.page(w, r, len(items))
+	if ok {
+		writeJSON(w, 200, map[string]any{"items": items[start:end], "next_cursor": next})
 	}
-	var next any
-	if end < len(ids) {
-		next = "cur_" + strconv.Itoa(end)
+}
+
+func (s *Server) page(w http.ResponseWriter, r *http.Request, total int) (start, end int, next *string, ok bool) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	maxPage := max(s.MaxPage, 1)
+	if limit <= 0 || limit > maxPage {
+		limit = maxPage
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "next_cursor": next})
+	if c := r.URL.Query().Get("cursor"); c != "" {
+		offset, prefixed := strings.CutPrefix(c, "cur_")
+		n, err := strconv.Atoi(offset)
+		if err != nil || !prefixed || n < 0 {
+			writeErr(w, 400, "invalid_cursor", "That cursor is not valid.")
+			return 0, 0, nil, false
+		}
+		start = min(n, total)
+	}
+	end = start + min(limit, total-start)
+	if end < total {
+		next = new("cur_" + strconv.Itoa(end))
+	}
+	return start, end, next, true
 }
 
 func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	key := r.Header.Get("Idempotency-Key")
-	sum := sha256.Sum256(body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if key != "" {
-		if e, ok := s.idem[key]; ok {
-			if e.hash != sum {
-				writeErr(w, 422, "idempotency_key_reused", "That Idempotency-Key was used with a different request.")
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Idempotent-Replayed", "true")
-			w.WriteHeader(e.status)
-			_, _ = w.Write(e.body)
-			return
-		}
+	key, sum, replayed := s.replay(w, r, body)
+	if replayed {
+		return
 	}
 	var req struct {
 		Name        string `json:"name"`
@@ -487,7 +502,7 @@ func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid_plan", "Choose an available machine type.")
 		return
 	case s.Trial && plan["trial"] != true:
-		writeErr(w, 402, "trial_type", "The "+plan["name"].(string)+" type is not part of the Trial plan. Choose another type, or upgrade to the Work plan under Billing.")
+		writeTrialType(w, plan)
 		return
 	case req.Region != "kul1":
 		writeErr(w, 400, "invalid_region", "Choose an available region.")
@@ -513,12 +528,43 @@ func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
 	v := s.newVM(name, req.Plan, req.Region, req.Image, starter)
 	o := s.newOp("create", func() { v.Status = "running" })
 	resp := map[string]any{"vm": v, "operation": o.view()}
-	b, _ := json.Marshal(resp)
-	if key != "" {
-		s.idem[key] = idemEntry{hash: sum, status: 201, body: b}
+	s.writeIdempotent(w, key, sum, 201, resp)
+}
+
+func writeTrialType(w http.ResponseWriter, plan map[string]any) {
+	writeErr(w, 402, "trial_type", "The "+plan["name"].(string)+" type is not part of the Trial plan. Choose another type, or upgrade to the Work plan under Billing.")
+}
+
+// replay and writeIdempotent run under s.mu, so concurrent requests with the
+// same key cannot both start an operation.
+func (s *Server) replay(w http.ResponseWriter, r *http.Request, body []byte) (string, [32]byte, bool) {
+	key := r.Header.Get("Idempotency-Key")
+	sum := sha256.Sum256(append([]byte(r.URL.Path+"\x00"), body...))
+	if key == "" {
+		return key, sum, false
+	}
+	e, ok := s.idem[key]
+	if !ok {
+		return key, sum, false
+	}
+	if e.hash != sum {
+		writeErr(w, 422, "idempotency_key_reused", "That Idempotency-Key was used with a different request.")
+		return key, sum, true
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(201)
+	w.Header().Set("Idempotent-Replayed", "true")
+	w.WriteHeader(e.status)
+	_, _ = w.Write(e.body)
+	return key, sum, true
+}
+
+func (s *Server) writeIdempotent(w http.ResponseWriter, key string, sum [32]byte, status int, resp any) {
+	b, _ := json.Marshal(resp)
+	if key != "" {
+		s.idem[key] = idemEntry{hash: sum, status: status, body: b}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
 	_, _ = w.Write(b)
 }
 
@@ -592,7 +638,14 @@ func (s *Server) deleteVM(w http.ResponseWriter, r *http.Request, v *vm) {
 		return
 	}
 	v.DesiredState = "deleted"
-	o := s.newOp("delete", func() { delete(s.vms, v.ID) })
+	o := s.newOp("delete", func() {
+		delete(s.vms, v.ID)
+		for id, link := range s.links {
+			if link.VMID == v.ID {
+				delete(s.links, id)
+			}
+		}
+	})
 	writeJSON(w, 202, map[string]any{"vm": v, "operation": o.view()})
 }
 

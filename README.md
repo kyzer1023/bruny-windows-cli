@@ -18,7 +18,9 @@ Official Bruny CLI releases currently ship only for macOS (`darwin`) and Linux (
 - Machine lifecycle: `list`/`ls`, `create`, `pause`/`stop`, `resume`/`start`, `set`, `delete`/`rm`
 - Interactive & remote execution: `ssh`, `ssh-config`, `attach`, `exec`
 - File sync: `push`, `pull`
-- Port forwarding / public links: `host` (`host NAME PORT`, `host list`, `host rm NAME PORT`)
+- `host MACHINE PORT` creates or shows a link. Use `host list` to see visits and URLs, and `host public`, `protect`, `rename`, or `rm` to change a link.
+- `snapshot create MACHINE` saves a snapshot. Use `snapshot list`, `show`, `rename`, `share`, `unshare`, or `delete` to manage snapshots.
+- `fork` creates machines from a machine or snapshot. `create NAME --from SNAPSHOT` creates one machine. `restore MACHINE [SNAPSHOT]` restores in place and requests an undo snapshot by default.
 - Self-update & version: `update`, `version`
 
 ## File sync

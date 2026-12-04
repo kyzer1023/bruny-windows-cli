@@ -101,14 +101,11 @@ type Operation struct {
 
 // Pending reports whether the operation has not finished yet.
 func (o *Operation) Pending() bool {
-	return o.Status == "queued" || o.Status == "running" || o.Status == ""
+	return (o.Status == "queued" || o.Status == "running" || o.Status == "") && !hasError(o.Error)
 }
 
 // Failed reports whether a finished operation did not succeed.
 func (o *Operation) Failed() bool {
-	if o.Pending() {
-		return false
-	}
 	switch o.Status {
 	case "failed", "error", "cancelled", "canceled":
 		return true

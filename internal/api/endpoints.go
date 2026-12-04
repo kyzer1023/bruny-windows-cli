@@ -166,7 +166,7 @@ var ErrWaitTimeout = errors.New("the operation is still running")
 // WaitOperation polls until op finishes. It returns the final operation, and
 // an error if the operation failed.
 func (c *Client) WaitOperation(ctx context.Context, op *Operation, w Waiter) (*Operation, error) {
-	if op == nil || op.ID == "" {
+	if op == nil || (op.ID == "" && !op.Failed()) {
 		return op, nil
 	}
 	if w.Wait == 0 {

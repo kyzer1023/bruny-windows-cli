@@ -17,7 +17,7 @@ Each fact below carries a tag saying where it came from:
 | **[I]** | https://bruny.dev/install, which redirects with a 302 to https://app.bruny.dev/cli/install.sh | Authoritative, public |
 | **[S]** | https://app.bruny.dev/cli/SHA256SUMS, `/cli/VERSION`, and unauthenticated `GET /v1/regions\|plans\|images` | Authoritative, observed 2026-12-04 |
 | **[B]** | Static string and symbol inspection of the public release binary `bruny-linux-amd64` v0.6.3 (sha256 `77b4ef18…bf4`). The binary was **never executed or disassembled**: only `go version -m` and printable strings were read, for interoperability. | Strong inference. Undocumented, so it may change without notice |
-| **[L]** | Live observation 2026-12-04: unauthenticated route probing (404 "No such endpoint." vs 401 means the route exists), read-only same-origin GETs from the signed-in dashboard via the Playwright MCP Chrome extension, and the public dashboard JS bundle (`/assets/index-*.js`, route strings and enums only) | Authoritative for the dashboard/session path; API-key path assumed identical |
+| **[L]** | Live observation 2026-12-04: unauthenticated route probing (404 "No such endpoint." vs 401 means the route exists), read-only same-origin GETs from the signed-in dashboard via the Playwright MCP Chrome extension, and static inspection of the public dashboard JS bundle (`/assets/index-*.js`) for routes, enums and the snapshot create payload | Authoritative for the dashboard/session path; API-key path assumed identical |
 | **[A]** | Our assumption or design choice | To be confirmed |
 
 Docs URLs that return the SPA shell (`/llms.txt`, `/sitemap.xml`) contain nothing more. The docs consist of exactly two pages.
@@ -34,7 +34,7 @@ Docs URLs that return the SPA shell (`/llms.txt`, `/sitemap.xml`) contain nothin
 
 ## 1. Command surface
 
-Global usage: `bruny <command> [arguments]`, with `bruny <command> -h` for per-command help and `bruny help`. A machine is referenced by its **name, its ID, or a unique prefix of its ID** [D]. Snapshots resolve the same way [B]. An ambiguous prefix fails with `409 ambiguous_ref` [W].
+Global usage: `bruny <command> [arguments]`, with `bruny <command> -h` for per-command help and `bruny help`. A machine is referenced by its **name, its ID, or a unique prefix of its ID** [D]. Snapshots accept the same reference forms [B]. An ambiguous prefix fails with `409 ambiguous_ref` [W].
 
 Global environment [D][B]:
 
@@ -59,7 +59,7 @@ Global environment [D][B]:
 | Command | Aliases | Synopsis | Notes |
 |---|---|---|---|
 | `list` | `ls` | `list [--json]` | `GET /v1/vms?limit=200`, newest first. Table columns `NAME STATUS SIZE REGION CREATED` [B] |
-| `create` | | `create [NAME] [--size SIZE] [--region REGION] [--image IMAGE] [--starter PACKAGE] [--no-agent-logins] [--from SNAPSHOT] [--no-wait] [--json]` | `--size`: `tiny\|small\|medium\|large` picks the first available plan of that class, or pass an exact plan id. Default: small. With no region or image given, the first available one is used, and an invalid value lists the choices [D][B]. `--starter`: `default\|laravel\|typescript\|java\|motion\|marketing`. `--starter default` means none [B]. `--from` creates from a snapshot, so size, region, image and starter do not apply [B]. Uses `POST /v1/vms?wait=N` with an `Idempotency-Key` header [B], then waits on the operation. |
+| `create` | | `create [NAME] [--size SIZE] [--region REGION] [--image IMAGE] [--starter PACKAGE] [--no-agent-logins] [--from SNAPSHOT] [--no-wait] [--json]` | `--size`: `tiny\|small\|medium\|large` picks the first available plan of that class, or pass an exact plan id. Default: small. With no region or image given, the first available one is used, and an invalid value lists the choices [D][B]. `--starter`: `default\|laravel\|typescript\|java\|motion\|marketing`. `--starter default` means none [B]. `--from` creates from a snapshot, so size, region, image and starter do not apply [B]. Windows rejects those flags and `--no-agent-logins` with `--from` because the fork API inherits the snapshot contents [A]. Uses `POST /v1/vms?wait=N` with an `Idempotency-Key` header [B], then waits on the operation. |
 | `pause` | `stop` | `pause NAME [--no-wait]` | `POST /v1/vms/{id}/actions {"action":"pause"}`, then waits |
 | `resume` | `start` | `resume NAME [--no-wait]` | `{"action":"resume"}` |
 | `delete` | `rm` | `delete NAME [--yes\|-y] [--no-wait]` | Without `--yes`, asks the user to type the machine name. A locked machine fails with `409 machine_locked` [D] |
@@ -111,6 +111,8 @@ bruny restore MACHINE [SNAPSHOT] [--no-undo] [--yes]
 ```
 
 - `--pause` on `snapshot create` stops the machine while its memory is written. It is slower, but suited to a machine whose memory changes quickly.
+- `--share` creates an organization-visible snapshot. The default is private. The CLI maps the flag to the request's `visibility` field (§2.2).
+- For snapshot references, Windows resolves a full ID first, then an exact name, then a unique ID prefix [A]. An ambiguous name or prefix fails with `409 ambiguous_ref`.
 - The START column on snapshots is `instant` (the fork resumes memory in 1–2 s) or `boots`.
 - `restore` first takes an undo snapshot of a running machine, kept 7 days, unless `--no-undo`.
 - Fork names: `NAME-1`, `NAME-2`, … when `--count` is greater than 1.
@@ -154,12 +156,14 @@ Base: `{BRUNY_URL}/v1`, JSON, `Authorization: Bearer <key>` (keys look like `abx
 | `GET /v1/me` | whoami, key validation. Fields include `account`, `account_id`, `email`, `user` |
 | `GET /v1/links` (`?vm=`), `POST /v1/vms/{id}/links`, `PATCH\|DELETE /v1/links/{id}` [L] | `host` commands. List envelope is `{items, domain, can_rename, max_per_machine}` [L]. Fields: `url`, `port`, `name`, `visibility`/`public`, `visits`, `last_visit_at`, `vm_id`, `vm_name` |
 | `GET /v1/snapshots?limit=200&scope=mine\|org\|all`, `GET\|PATCH\|DELETE /v1/snapshots/{id}` | Snapshot commands |
-| `POST /v1/vms/{id}/snapshots` [L] (plural; `/snapshot` is 404) | snapshot create (`name`, `description`, `share`, `pause`) |
+| `POST /v1/vms/{id}/snapshots` [L] (plural; `/snapshot` is 404) | Snapshot create. The dashboard sends optional `name` and `description`, `visibility` (`"private"` or `"organization"`) and boolean `pause` [L]. Windows uses that payload for the CLI flags in §1.6 [A]. |
 | `POST /v1/vms/{id}/restore` | `snapshot_id`, undo flag. Response carries `undo_snapshot` |
 | `POST /v1/vms/{id}/fork`, `POST /v1/snapshots/{id}/fork` [L] | `count`, `name`, with `Idempotency-Key` |
 | `GET {url}/cli/VERSION`, `/cli/SHA256SUMS`, `/cli/bruny-{os}-{arch}` | Self-update [S][B] |
 
 JSON field names seen in the binary [B]: `account account_id api_key asked auto_wake available code created_at created_by created_by_email description desired_state disk_bytes disk_gb effective_auto_wake effective_idle_pause_minutes email error exit expires_at id idle_pause_minutes image instant items kind last_visit_at locked machines memory_mb message name next_cursor operation parent_snapshot_id pause_ms paused_reason plan port public ready_at region snapshot source_vm_id source_vm_name state_bytes status stored undo_snapshot url user vcpus visibility visits vm vm_id vm_name vm_status waiting`.
+
+The upstream help establishes the `--share` and `--pause` flag names [B]. The binary also contains a `visibility` JSON field, whose use in the create request is established by the dashboard code [L] (§2.4).
 
 Machine status words seen [B]: `running`, `stopped`/`paused`, `deleted`, `working`, and "starting" by implication. The live enums are in §2.4 (G-9 mostly resolved).
 
@@ -203,6 +207,8 @@ Method: see the [L] tag in §0. No API key was available or minted, so **nothing
 | `GET /vms/{id}/exec\|shell\|attach\|tcp` | routed (401 without auth) | Not exercised (needs an API key) |
 
 **VM object.** `{id, account_id, name, region, plan, image, desired_state, status, host_id, created_at, updated_at, deleted_at, starter, starter_status, locked, headless, idle_pause_minutes, auto_wake, effective_idle_pause_minutes, effective_auto_wake, last_active_at, paused_reason}`. Name regex: `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
+
+**Snapshot create payload.** The dashboard's snapshot form builds a JSON body with a boolean `pause` and a `visibility` string set to `"organization"` when sharing is selected or `"private"` by default. It includes `name` and `description` when their trimmed values are nonempty. This shape comes from static inspection of the dashboard's request construction. Authenticated snapshot creation was not exercised. [Public dashboard bundle](https://app.bruny.dev/assets/index-nwYZJBZ6.js)
 
 **Enumerations (G-9).**
 

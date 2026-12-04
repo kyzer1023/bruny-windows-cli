@@ -74,12 +74,13 @@ func New(baseURL, apiKey, userAgent string) *Client {
 // request is one call. timeout bounds a single attempt; long polls pass a
 // larger one.
 type request struct {
-	method  string
-	path    string
-	query   url.Values
-	body    any
-	headers map[string]string
-	timeout time.Duration
+	method         string
+	path           string
+	query          url.Values
+	body           any
+	headers        map[string]string
+	timeout        time.Duration
+	responseStatus *int // optional destination for the final HTTP status
 }
 
 func (c *Client) do(ctx context.Context, r request, out any) error {
@@ -101,7 +102,7 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 		timeout = 60 * time.Second
 	}
 	for attempt := 0; ; attempt++ {
-		retryAfter, err := c.once(ctx, r.method, u, payload, r.headers, timeout, out)
+		retryAfter, err := c.once(ctx, r, u, payload, timeout, out)
 		if err == nil {
 			return nil
 		}
@@ -194,14 +195,14 @@ func isTransient(err error) bool {
 	return false
 }
 
-func (c *Client) once(ctx context.Context, method, u string, payload []byte, headers map[string]string, timeout time.Duration, out any) (time.Duration, error) {
+func (c *Client) once(ctx context.Context, r request, u string, payload []byte, timeout time.Duration, out any) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var body io.Reader
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	req, err := http.NewRequestWithContext(ctx, r.method, u, body)
 	if err != nil {
 		return 0, err
 	}
@@ -220,7 +221,7 @@ func (c *Client) once(ctx context.Context, method, u string, payload []byte, hea
 		}
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
-	for k, v := range headers {
+	for k, v := range r.headers {
 		req.Header.Set(k, v)
 	}
 	// The redirect guard is applied here, per request, on a copy of
@@ -232,6 +233,9 @@ func (c *Client) once(ctx context.Context, method, u string, payload []byte, hea
 		return 0, &netError{err}
 	}
 	defer resp.Body.Close()
+	if r.responseStatus != nil {
+		*r.responseStatus = resp.StatusCode
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
 		return 0, &netError{err}

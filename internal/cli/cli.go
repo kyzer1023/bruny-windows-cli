@@ -106,7 +106,7 @@ func init() {
 		{name: "logout", summary: "forget the saved API key", usage: "logout", run: cmdLogout},
 		{name: "whoami", summary: "show who you are signed in as", usage: "whoami [--json]", run: cmdWhoami},
 		{name: "list", aliases: []string{"ls"}, summary: "list your machines", usage: "list [--json]", run: cmdList},
-		{name: "create", summary: "make a machine", usage: "create [NAME] [--size SIZE] [--region REGION] [--image IMAGE] [--starter PACKAGE] [--no-agent-logins] [--no-wait] [--json]", run: cmdCreate},
+		{name: "create", summary: "make a machine", usage: "create [NAME] [--size SIZE] [--region REGION] [--image IMAGE] [--starter PACKAGE] [--no-agent-logins] [--from SNAPSHOT] [--no-wait] [--json]", run: cmdCreate},
 		{name: "pause", aliases: []string{"stop"}, summary: "pause a machine", usage: "pause NAME [--no-wait]", run: cmdPause},
 		{name: "resume", aliases: []string{"start"}, summary: "resume a paused machine", usage: "resume NAME [--no-wait]", run: cmdResume},
 		{name: "delete", aliases: []string{"rm"}, summary: "delete a machine", usage: "delete NAME [--yes|-y] [--no-wait]", run: cmdDelete},
@@ -117,14 +117,18 @@ func init() {
 		{name: "push", summary: "sync local files to a machine", usage: "push NAME PATH [TO] [--exclude PATTERN]... [--delete] [--dry-run|-n] [--no-wake]", run: cmdPush},
 		{name: "pull", summary: "sync files from a machine", usage: "pull NAME PATH [TO] [--exclude PATTERN]... [--delete] [--dry-run|-n] [--no-wake]", run: cmdPull},
 		{name: "set", summary: "show or change a machine's auto-pause and auto-wake", usage: "set NAME [--idle MINUTES|never|default] [--auto-wake on|off|default]", run: cmdSet},
+		{name: "host", summary: "manage links to machine ports", usage: hostUsage, run: cmdHost},
+		{name: "snapshot", aliases: []string{"snapshots"}, summary: "create and manage machine snapshots", usage: "snapshot [create|list|show|rename|share|unshare|delete] [arguments]", run: cmdSnapshot},
+		{name: "fork", summary: "make machines from a machine or snapshot", usage: "fork MACHINE|SNAPSHOT [--machine|--snapshot] [--name NAME] [--count N] [--no-wait] [--json]", run: cmdFork},
+		{name: "restore", summary: "restore a machine from a snapshot", usage: "restore MACHINE [SNAPSHOT] [--no-undo] [--yes|-y] [--no-wait] [--json]", run: cmdRestore},
 		{name: "version", summary: "print the version", usage: "version", run: cmdVersion},
-		{name: "help", summary: "show help for a command", usage: "help [COMMAND]", run: cmdHelp},
+		{name: "help", summary: "show help for a command", usage: "help [COMMAND [SUBCOMMAND]]", run: cmdHelp},
 	}
 }
 
 // notYet lists upstream commands that later phases add (PLAN §4).
 var notYet = map[string]string{
-	"host": "P6", "snapshot": "P6", "snapshots": "P6", "fork": "P6", "restore": "P6", "update": "P7",
+	"update": "P7",
 }
 
 func lookup(name string) *command {
@@ -217,6 +221,17 @@ func friendly(err error) string {
 		case "unauthenticated":
 			return "your API key was not accepted. Run \"bruny login\" to sign in again"
 		}
+		if ae.Message == "" {
+			switch ae.Code {
+			case "snapshots_off":
+				return "snapshots are disabled for this account"
+			case "link_limit":
+				return "a machine can have at most 10 links"
+			case "link_rename_off":
+				return "renaming a link requires a paid plan"
+			}
+		}
+		return terminalErrorText(err)
 	}
 	return err.Error()
 }
@@ -254,6 +269,10 @@ func newFlags(c string) *flag.FlagSet {
 // small" and "create --size small box" both work). Everything after a bare
 // "--" is positional.
 func parse(e *env, c string, fs *flag.FlagSet, args []string) ([]string, error) {
+	return parseCommand(e, lookup(c), fs, args)
+}
+
+func parseCommand(e *env, c *command, fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
 	for {
 		// Split off a literal "--" ourselves so we know where it was.
@@ -271,14 +290,14 @@ func parse(e *env, c string, fs *flag.FlagSet, args []string) ([]string, error) 
 		}
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
-				printCommandHelp(e.io.Stdout, lookup(c), fs)
+				printCommandHelp(e.io.Stdout, c, fs)
 				return nil, flag.ErrHelp
 			}
 			msg := err.Error()
 			if opt, ok := strings.CutPrefix(msg, "flag provided but not defined: "); ok {
 				msg = "unknown option " + opt
 			}
-			return nil, usagef(c, "%s", msg)
+			return nil, usagef(c.name, "%s", msg)
 		}
 		left := fs.Args()
 		if len(left) > 0 {

@@ -39,21 +39,22 @@ func (e *env) ready(ctx context.Context, c *api.Client, ref string, noWake bool)
 		return vm, nil
 	}
 	paused := vm.Status == "stopped" || vm.Status == "stopping" || vm.DesiredState == "stopped"
+	name := terminalText(vm.Name)
 	if noWake {
 		if paused {
-			return nil, fmt.Errorf("%s is %s, and --no-wake was given. \"bruny resume %s\" starts it", vm.Name, api.StateWord(vm.Status), vm.Name)
+			return nil, fmt.Errorf("%s is %s, and --no-wake was given. \"bruny resume %s\" starts it", name, terminalText(api.StateWord(vm.Status)), name)
 		}
 		return vm, nil
 	}
 	res, err := c.Wake(ctx, vm.ID)
 	if err != nil {
 		if api.IsCode(err, "auto_wake_off") {
-			return nil, fmt.Errorf("%s is %s, and auto-wake is off for it. \"bruny resume %s\" starts it", vm.Name, api.StateWord(vm.Status), vm.Name)
+			return nil, fmt.Errorf("%s is %s, and auto-wake is off for it. \"bruny resume %s\" starts it", name, terminalText(api.StateWord(vm.Status)), name)
 		}
 		return nil, err
 	}
 	if res.Operation != nil {
-		if err := e.wait(ctx, c, res.Operation, "Waking "+vm.Name); err != nil {
+		if err := e.wait(ctx, c, res.Operation, "Waking "+name); err != nil {
 			return nil, err
 		}
 	}
@@ -66,7 +67,8 @@ func connErr(vm *api.VM, err error) error {
 	if errors.As(err, &ae) {
 		switch ae.Code {
 		case "not_running":
-			return fmt.Errorf("%s is not running. \"bruny resume %s\" starts it", vm.Name, vm.Name)
+			name := terminalText(vm.Name)
+			return fmt.Errorf("%s is not running. \"bruny resume %s\" starts it", name, name)
 		case "api_key_required":
 			return errors.New("connecting to a machine needs an API key, not a browser session. Run \"bruny login\"")
 		}
@@ -267,7 +269,8 @@ func (e *env) interactive(ctx context.Context, vm *api.VM, endpoint string) (err
 	if e.io.OpenTerminal == nil {
 		return errors.New("an interactive session needs a terminal")
 	}
-	t, err := e.io.OpenTerminal(map[string]string{wsproto.Shell: "ssh ", wsproto.Attach: "attach "}[endpoint] + vm.Name)
+	name := terminalText(vm.Name)
+	t, err := e.io.OpenTerminal(map[string]string{wsproto.Shell: "ssh ", wsproto.Attach: "attach "}[endpoint] + name)
 	if err != nil {
 		return err
 	}
@@ -287,7 +290,7 @@ func (e *env) interactive(ctx context.Context, vm *api.VM, endpoint string) (err
 	}
 	if endpoint == wsproto.Attach {
 		opts.Note = func(n wsproto.SessionNote) {
-			_, _ = io.WriteString(t, e.style("2", sessionNote(vm.Name, n, time.Now()))+"\r\n")
+			_, _ = io.WriteString(t, e.style("2", sessionNote(name, n, time.Now()))+"\r\n")
 		}
 	}
 	res, err := e.dialer().Terminal(ctx, vm.ID, t, opts)
@@ -301,11 +304,11 @@ func (e *env) interactive(ctx context.Context, vm *api.VM, endpoint string) (err
 	}
 	switch {
 	case res.Detached && endpoint == wsproto.Attach:
-		e.errf("Left %s's session running. \"bruny attach %s\" or the dashboard picks it up.\n", vm.Name, vm.Name)
+		e.errf("Left %s's session running. \"bruny attach %s\" or the dashboard picks it up.\n", name, name)
 	case res.Detached:
-		e.errf("Connection to %s closed.\n", vm.Name)
+		e.errf("Connection to %s closed.\n", name)
 	case res.Ended && endpoint == wsproto.Attach:
-		e.errf("The session on %s ended.\n", vm.Name)
+		e.errf("The session on %s ended.\n", name)
 	}
 	return nil
 }

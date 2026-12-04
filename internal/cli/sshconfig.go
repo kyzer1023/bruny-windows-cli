@@ -251,7 +251,7 @@ func (e *env) sshUpdate(ctx context.Context, refs []string) error {
 	}
 	for _, vm := range targets {
 		if !running(vm) {
-			e.outf("  %-*s  %s; its key is installed on the first \"ssh %s\", which wakes it\n", width, vm.Name, api.StateWord(vm.Status), vm.Name)
+			e.outf("  %-*s  %s; its key is installed on the first \"ssh %s\", which wakes it\n", width, vm.Name, terminalText(api.StateWord(vm.Status)), vm.Name)
 			continue
 		}
 		keys, err := e.setUpMachine(ctx, d, vm, key)
@@ -259,7 +259,7 @@ func (e *env) sshUpdate(ctx context.Context, refs []string) error {
 			if errors.Is(err, context.Canceled) {
 				return err
 			}
-			e.outf("  %-*s  not set up: %v\n", width, vm.Name, err)
+			e.outf("  %-*s  not set up: %s\n", width, vm.Name, terminalErrorText(err))
 			failed = append(failed, vm.Name)
 			continue
 		}

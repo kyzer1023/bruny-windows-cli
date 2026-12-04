@@ -163,6 +163,8 @@ func TestUsageAndExitCodes(t *testing.T) {
 	h.run().want(t, 0, "Usage: bruny <command>")
 	h.run("help").want(t, 0, "Commands:")
 	h.run("help", "create").want(t, 0, "--size")
+	h.run("help", "host", "rm").want(t, 0, "usage: bruny host rm MACHINE PORT")
+	h.run("help", "snapshots", "create").want(t, 0, "usage: bruny snapshot create MACHINE", "--pause")
 	h.run("list", "-h").want(t, 0, "usage: bruny list")
 	h.run("frobnicate").want(t, 2, "unknown command")
 	h.run("update").want(t, 1, "not in this build")
@@ -311,12 +313,32 @@ func TestCreateValidationAndServerErrors(t *testing.T) {
 	h.run("create", "--size", "huge").want(t, 1, `no "huge" size`)
 	h.run("create", "--region", "sgp1").want(t, 1, "not available")
 	h.run("create", "--starter", "cobol").want(t, 2, "no starter package")
-	h.run("create", "--from", "snap").want(t, 1, "not in this build")
+	h.run("create", "--from", "missing").want(t, 1, "missing")
 	h.fb.Trial = true
 	h.run("create", "--size", "tiny").want(t, 1, "not part of the Trial plan")
 	h.fb.Trial = false
 	h.fb.FailNextOp = "No room on the host."
 	h.run("create", "x1").want(t, 1, "No room on the host.")
+}
+
+func TestCreateFromSnapshot(t *testing.T) {
+	h := newHarness(t)
+	h.signIn()
+	h.run("create", "source", "--size", "large").want(t, 0)
+	h.run("snapshot", "create", "source", "--name", "saved").want(t, 0)
+	h.run("create", "copy", "--from", "saved", "--json").want(t, 0,
+		`"name": "copy"`, `"plan": "large-16"`, `"status": "running"`)
+	h.run("create", "--no-wait", "--from", "saved", "second", "--json").want(t, 0, `"name": "second"`)
+
+	start := len(h.fb.Requests())
+	for _, option := range []string{"--size", "--region", "--image", "--starter"} {
+		h.run("create", option+"=", "--from", "saved").want(t, 2, "--from", option)
+	}
+	h.run("create", "--from=").want(t, 2, "--from")
+	h.run("create", "--from", "saved", "--no-agent-logins").want(t, ExitUsage, "--from", "--no-agent-logins")
+	if len(h.fb.Requests()) != start {
+		t.Fatal("invalid create flags made an API request")
+	}
 }
 
 func TestRefsAndAmbiguity(t *testing.T) {

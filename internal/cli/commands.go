@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -35,6 +36,15 @@ func cmdHelp(ctx context.Context, e *env, args []string) error {
 	c := lookup(args[0])
 	if c == nil {
 		return usagef("help", "unknown command %q", args[0])
+	}
+	if len(args) > 1 {
+		if len(args) != 2 || (c.name != "host" && c.name != "snapshot") || strings.HasPrefix(args[1], "-") {
+			return usagef("help", "specify one command and optionally a subcommand")
+		}
+		if c.name == "host" && args[1] != "ls" && hostSubcommands[args[1]] == nil {
+			return usagef("help", "unknown host subcommand %q", args[1])
+		}
+		return c.run(ctx, e, []string{args[1], "-h"})
 	}
 	return c.run(ctx, e, []string{"-h"})
 }
@@ -251,13 +261,13 @@ func cmdList(ctx context.Context, e *env, args []string) error {
 	tw := tabwriter.NewWriter(e.io.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, e.style("1", "NAME")+"\t"+e.style("1", "STATUS")+"\t"+e.style("1", "SIZE")+"\t"+e.style("1", "REGION")+"\t"+e.style("1", "CREATED"))
 	for _, v := range vms {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", v.Name, e.statusStyle(&v), api.PlanClass(plans, v.Plan), v.Region, v.CreatedAt.Local().Format("2006-01-02 15:04"))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", terminalText(v.Name), e.statusStyle(&v), terminalText(api.PlanClass(plans, v.Plan)), terminalText(v.Region), v.CreatedAt.Local().Format("2006-01-02 15:04"))
 	}
 	return tw.Flush()
 }
 
 func (e *env) statusStyle(v *api.VM) string {
-	s := v.DisplayStatus()
+	s := terminalText(v.DisplayStatus())
 	switch {
 	case v.Status == "running" && !v.Transitioning():
 		return e.style("32", s)
@@ -278,7 +288,7 @@ func cmdCreate(ctx context.Context, e *env, args []string) error {
 	image := fs.String("image", "", "image id (default: the first one)")
 	starter := fs.String("starter", "", "starter package: "+strings.Join(starters, ", "))
 	noAgent := fs.Bool("no-agent-logins", false, "do not copy your coding-agent sign-ins to the machine")
-	from := fs.String("from", "", "create from a snapshot (not available yet)")
+	from := fs.String("from", "", "fork a snapshot by name, ID or unique ID prefix (inherits size, region, image and contents)")
 	noWait := fs.Bool("no-wait", false, "return once the machine is reserved")
 	asJSON := fs.Bool("json", false, "print the machine as JSON")
 	pos, err := parse(e, "create", fs, args)
@@ -295,8 +305,24 @@ func cmdCreate(ctx context.Context, e *env, args []string) error {
 			return usagef("create", "%q is not a valid name: use 1 to 63 lowercase letters, digits and hyphens, not starting or ending with a hyphen", name)
 		}
 	}
-	if *from != "" {
-		return errors.New("--from (create from a snapshot) is not in this build yet; it arrives with snapshots (planned for P6)")
+	var hasFrom bool
+	var incompatibleFlag string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "from":
+			hasFrom = true
+		case "size", "region", "image", "starter", "no-agent-logins":
+			incompatibleFlag = f.Name
+		}
+	})
+	if hasFrom {
+		if strings.TrimSpace(*from) == "" {
+			return usagef("create", "--from needs a snapshot name or ID")
+		}
+		if incompatibleFlag != "" {
+			return usagef("create", "--from cannot be combined with --%s", incompatibleFlag)
+		}
+		return forkFromSnapshot(ctx, e, *from, name, *noWait, *asJSON)
 	}
 	st := strings.ToLower(strings.TrimSpace(*starter))
 	if st != "" && !contains(starters, st) {
@@ -345,7 +371,7 @@ func cmdCreate(ctx context.Context, e *env, args []string) error {
 	}
 	vm := res.VM
 	if !*noWait {
-		label := fmt.Sprintf("Creating %s (%s, %s)", vm.Name, api.PlanClass(plans, planID), regionID)
+		label := fmt.Sprintf("Creating %s (%s, %s)", terminalText(vm.Name), terminalText(api.PlanClass(plans, planID)), terminalText(regionID))
 		if err := e.wait(ctx, c, res.Operation, label); err != nil {
 			return err
 		}
@@ -357,10 +383,10 @@ func cmdCreate(ctx context.Context, e *env, args []string) error {
 		return e.printJSON(vm)
 	}
 	if *noWait {
-		e.outf("Creating %s. \"bruny list\" shows when it is running.\n", vm.Name)
+		e.outf("Creating %s. \"bruny list\" shows when it is running.\n", terminalText(vm.Name))
 		return nil
 	}
-	e.outf("%s is %s.\n", vm.Name, vm.DisplayStatus())
+	e.outf("%s is %s.\n", terminalText(vm.Name), terminalText(vm.DisplayStatus()))
 	return nil
 }
 
@@ -424,20 +450,21 @@ func lifecycle(ctx context.Context, e *env, cmd, action string, args []string) e
 		return err
 	}
 	want := map[string]string{"pause": "paused", "resume": "running"}[action]
+	name := terminalText(vm.Name)
 	if res.Operation == nil {
-		e.outf("%s is already %s.\n", vm.Name, want)
+		e.outf("%s is already %s.\n", name, want)
 		return nil
 	}
 	if *noWait {
 		verb := map[string]string{"pause": "Pausing", "resume": "Resuming"}[action]
-		e.outf("%s %s.\n", verb, vm.Name)
+		e.outf("%s %s.\n", verb, name)
 		return nil
 	}
 	verb := map[string]string{"pause": "Pausing", "resume": "Resuming"}[action]
-	if err := e.wait(ctx, c, res.Operation, verb+" "+vm.Name); err != nil {
+	if err := e.wait(ctx, c, res.Operation, verb+" "+name); err != nil {
 		return err
 	}
-	e.outf("%s is %s.\n", vm.Name, want)
+	e.outf("%s is %s.\n", name, want)
 	return nil
 }
 
@@ -462,41 +489,32 @@ func cmdDelete(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	name := terminalText(vm.Name)
 	if !*yes {
-		if !e.io.StdinIsTerminal() {
-			return fmt.Errorf("deleting %s needs confirmation; add --yes when there is no terminal to type into", vm.Name)
-		}
-		e.errf("This deletes %s and everything on it. Type its name to confirm: ", vm.Name)
-		line, err := readCtx(ctx, func() (string, error) { return bufio.NewReader(e.io.Stdin).ReadString('\n') })
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil && line == "" {
-			return errors.New("nothing was typed, so nothing was deleted")
-		}
-		if strings.TrimSpace(line) != vm.Name {
-			return errors.New("the name did not match, so nothing was deleted")
+		prompt := fmt.Sprintf("This deletes %s and everything on it. Type its name to confirm: ", name)
+		if err := confirmName(ctx, e, vm.Name, "deleted", prompt); err != nil {
+			return err
 		}
 	}
 	res, err := c.DeleteVM(ctx, vm.ID)
 	if err != nil {
 		if api.IsCode(err, "machine_locked") {
-			return fmt.Errorf("%s is locked, so it cannot be deleted. Unlock it in the dashboard first", vm.Name)
+			return fmt.Errorf("%s is locked, so it cannot be deleted. Unlock it in the dashboard first", name)
 		}
 		return err
 	}
 	if *noWait || res.Operation == nil {
 		if *noWait {
-			e.outf("Deleting %s.\n", vm.Name)
+			e.outf("Deleting %s.\n", name)
 		} else {
-			e.outf("Deleted %s.\n", vm.Name)
+			e.outf("Deleted %s.\n", name)
 		}
 		return nil
 	}
-	if err := e.wait(ctx, c, res.Operation, "Deleting "+vm.Name); err != nil {
+	if err := e.wait(ctx, c, res.Operation, "Deleting "+name); err != nil {
 		return err
 	}
-	e.outf("Deleted %s.\n", vm.Name)
+	e.outf("Deleted %s.\n", name)
 	return nil
 }
 
@@ -544,7 +562,7 @@ func cmdSet(ctx context.Context, e *env, args []string) error {
 		if vm, err = c.PatchVM(ctx, vm.ID, fields); err != nil {
 			return err
 		}
-		e.outf("Updated %s.\n", vm.Name)
+		e.outf("Updated %s.\n", terminalText(vm.Name))
 	}
 	e.outf("auto-pause  %s\n", describeIdle(vm))
 	e.outf("auto-wake   %s\n", describeWake(vm))
@@ -603,20 +621,43 @@ func describeWake(v *api.VM) string {
 	return "off (" + src + ")"
 }
 
-// wait follows an operation with a spinner on a terminal.
+func confirmName(ctx context.Context, e *env, name, action, prompt string) error {
+	if !e.io.StdinIsTerminal() {
+		return fmt.Errorf("%s needs confirmation; add --yes when there is no terminal to type into", terminalText(name))
+	}
+	fmt.Fprint(e.io.Stderr, prompt)
+	line, err := readCtx(ctx, func() (string, error) { return bufio.NewReader(e.io.Stdin).ReadString('\n') })
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil && (line == "" || !errors.Is(err, io.EOF)) {
+		return fmt.Errorf("could not read confirmation, so nothing was %s", action)
+	}
+	if name == "" || strings.TrimSpace(line) != name {
+		return fmt.Errorf("the name did not match, so nothing was %s", action)
+	}
+	return nil
+}
+
 func (e *env) wait(ctx context.Context, c *api.Client, op *api.Operation, label string) error {
+	_, err := e.waitOperation(ctx, c, op, label)
+	return err
+}
+
+// waitOperation follows an operation with a spinner on a terminal.
+func (e *env) waitOperation(ctx context.Context, c *api.Client, op *api.Operation, label string) (*api.Operation, error) {
 	sp := newSpinner(e, label)
 	defer sp.stop()
-	_, err := c.WaitOperation(ctx, op, e.waiter(nil))
+	final, err := c.WaitOperation(ctx, op, e.waiter(nil))
 	if errors.Is(err, api.ErrWaitTimeout) {
-		return fmt.Errorf("%s is taking longer than expected. It carries on in the background; \"bruny list\" shows progress", strings.ToLower(label[:1])+label[1:])
+		return nil, fmt.Errorf("%s is taking longer than expected. It carries on in the background; \"bruny list\" shows progress", strings.ToLower(label[:1])+label[1:])
 	}
 	if errors.Is(err, context.Canceled) {
 		sp.stop()
 		e.errf("Stopped waiting. The change carries on in the background; \"bruny list\" shows progress.\n")
-		return &silentExit{ExitInterrupt}
+		return nil, &silentExit{ExitInterrupt}
 	}
-	return err
+	return final, err
 }
 
 // spinner draws "label… 12s" on stderr while waiting, only on a terminal.
