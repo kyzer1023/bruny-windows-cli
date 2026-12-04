@@ -1,0 +1,107 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+  GOTOOLCHAIN: local
+
+jobs:
+  windows:
+    name: windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: amd64
+          - os: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # setup-go reads go.mod's "go" line (1.26.0), not "toolchain";
+          # pin the verified toolchain explicitly.
+          go-version: "1.26.11"
+          cache: true
+      - name: T0 gofmt
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "not gofmt-ed:"; echo "$unformatted"; exit 1; fi
+      - name: T0 go vet
+        run: go vet ./...
+      - name: T0 staticcheck
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          for target in windows/amd64 windows/arm64 linux/amd64 darwin/arm64; do
+            echo "staticcheck $target"
+            GOOS=${target%/*} GOARCH=${target#*/} "$(go env GOPATH)/bin/staticcheck" ./...
+          done
+      - name: T0 govulncheck
+        if: matrix.arch == 'amd64'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: T1/T2 tests (unit, DACL, fakebruny)
+        run: go test -count=1 ./...
+      # The race detector needs cgo and a C compiler. CGO_ENABLED stays 0 for
+      # every other step and for the shipped binaries; only this step turns it on.
+      - name: Ensure MinGW gcc (race detector)
+        if: matrix.arch == 'amd64'
+        shell: pwsh
+        run: |
+          if (Get-Command gcc -ErrorAction SilentlyContinue) { gcc --version; exit 0 }
+          foreach ($d in 'C:\mingw64\bin', 'C:\msys64\mingw64\bin', 'C:\msys64\ucrt64\bin') {
+            if (Test-Path (Join-Path $d 'gcc.exe')) { $d | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8; exit 0 }
+          }
+          choco install mingw --no-progress -y
+          'C:\ProgramData\mingw64\mingw64\bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: T1/T2 tests with -race (windows amd64)
+        if: matrix.arch == 'amd64'
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          gcc --version
+          go test -race -count=1 ./...
+      - name: Build
+        shell: bash
+        run: |
+          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::12}" -o "bruny-windows-${{ matrix.arch }}.exe" ./cmd/bruny
+          "./bruny-windows-${{ matrix.arch }}.exe" version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bruny-windows-${{ matrix.arch }}
+          path: bruny-windows-${{ matrix.arch }}.exe
+          retention-days: 7
+
+  portable:
+    name: cross-compile and platform-neutral tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          # setup-go reads go.mod's "go" line (1.26.0), not "toolchain";
+          # pin the verified toolchain explicitly.
+          go-version: "1.26.11"
+          cache: true
+      - name: go vet (windows targets from Linux)
+        run: |
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=arm64 go vet ./...
+      - name: Cross-compile
+        run: |
+          for target in windows/amd64 windows/arm64 linux/amd64 darwin/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o /dev/null ./cmd/bruny
+          done
+      - name: Platform-neutral tests
+        run: go test -count=1 ./...

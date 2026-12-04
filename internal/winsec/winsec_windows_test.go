@@ -1,0 +1,338 @@
+//go:build windows
+
+package winsec
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+func wantPrivate(t *testing.T, path string, dir bool) {
+	t.Helper()
+	sec, err := Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := CurrentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sec.Owner != user {
+		t.Errorf("owner = %s, want current user %s", sec.Owner, user)
+	}
+	if !sec.Protected {
+		t.Error("DACL is not protected; inherited entries could apply")
+	}
+	var got []string
+	for _, a := range sec.ACEs {
+		if a.Type != windows.ACCESS_ALLOWED_ACE_TYPE {
+			t.Errorf("unexpected ACE type %d for %s", a.Type, a.SID)
+		}
+		if a.Flags&windows.INHERITED_ACE != 0 {
+			t.Errorf("ACE for %s is inherited", a.SID)
+		}
+		if a.Mask != fileAllAccess {
+			t.Errorf("ACE for %s has mask %#x, want %#x", a.SID, a.Mask, fileAllAccess)
+		}
+		if dir && a.Flags&(windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE) == 0 {
+			t.Errorf("directory ACE for %s does not propagate to children", a.SID)
+		}
+		got = append(got, a.SID)
+	}
+	want := []string{user, "S-1-5-18", "S-1-5-32-544"}
+	sort.Strings(got)
+	sort.Strings(want)
+	if len(got) != len(want) {
+		t.Fatalf("ACE SIDs = %v, want %v", got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("ACE SIDs = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestWriteFileAtomicPrivate(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.json")
+	if err := WriteFileAtomic(p, []byte(`{"a":1}`), true); err != nil {
+		t.Fatal(err)
+	}
+	wantPrivate(t, p, false)
+	// Replacing keeps the private descriptor and the new content.
+	if err := WriteFileAtomic(p, []byte(`{"a":2}`), true); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	if string(b) != `{"a":2}` {
+		t.Fatalf("content = %q", b)
+	}
+	wantPrivate(t, p, false)
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("temporary files left behind: %v", entries)
+	}
+}
+
+func TestMkdirPrivateAndRestrict(t *testing.T) {
+	base := t.TempDir()
+	d := filepath.Join(base, "nested", ".bruny")
+	if err := MkdirPrivate(d); err != nil {
+		t.Fatal(err)
+	}
+	wantPrivate(t, d, true)
+	if err := MkdirPrivate(d); err != nil {
+		t.Fatalf("second MkdirPrivate: %v", err)
+	}
+	// A plain file made later and then restricted.
+	f := filepath.Join(base, "plain.txt")
+	if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restrict(f); err != nil {
+		t.Fatal(err)
+	}
+	wantPrivate(t, f, false)
+}
+
+func TestReplaceFileRetriesWhileTargetIsOpen(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "dst")
+	src := filepath.Join(dir, "src")
+	if err := os.WriteFile(dst, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Hold dst open without FILE_SHARE_DELETE, like a scanner would, and
+	// release it shortly after the first attempt fails.
+	p, _ := windows.UTF16PtrFromString(dst)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		windows.SleepEx(120, false)
+		windows.CloseHandle(h)
+	}()
+	if err := ReplaceFile(src, dst); err != nil {
+		t.Fatalf("ReplaceFile: %v", err)
+	}
+	<-done
+	b, _ := os.ReadFile(dst)
+	if string(b) != "new" {
+		t.Fatalf("dst = %q", b)
+	}
+}
+
+func TestReplaceFileGivesUp(t *testing.T) {
+	old := replaceRetryDelays
+	replaceRetryDelays = replaceRetryDelays[:1]
+	defer func() { replaceRetryDelays = old }()
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "dst")
+	src := filepath.Join(dir, "src")
+	os.WriteFile(dst, []byte("old"), 0o644)
+	os.WriteFile(src, []byte("new"), 0o644)
+	p, _ := windows.UTF16PtrFromString(dst)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(h)
+	if err := ReplaceFile(src, dst); err == nil {
+		t.Fatal("ReplaceFile succeeded while the target was locked")
+	}
+}
+
+// Win32-OpenSSH refuses config files with permissive ACLs ("Bad owner or
+// permissions"). A file written private by WriteFileAtomic must pass.
+func TestOpenSSHAcceptsPrivateFile(t *testing.T) {
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh := filepath.Join(sys, "OpenSSH", "ssh.exe")
+	if _, err := os.Stat(ssh); err != nil {
+		t.Skip("inbox OpenSSH client is not installed")
+	}
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "ssh_config")
+	if err := WriteFileAtomic(cfg, []byte("Host wincli-test\n  User user\n  Port 2222\n"), true); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(ssh, "-F", cfg, "-G", "wincli-test").CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh -G rejected the private config: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "port 2222") {
+		t.Fatalf("ssh did not read the config:\n%s", out)
+	}
+}
+
+// Regression (re-review #2): only a plain ACCESS_ALLOWED entry can be judged;
+// any other entry that may grant access (callback/conditional, object,
+// unknown) must fail closed. Deny and inherit-only entries are harmless.
+func TestCheckSecurityACETypes(t *testing.T) {
+	u, err := CurrentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "O:" + u + "D:P(A;;FA;;;" + u + ")(A;;FA;;;SY)(A;;FA;;;BA)"
+	cases := []struct {
+		name, sddl string
+		safe       bool
+	}{
+		{"private", base, true},
+		{"everyone read", base + "(A;;FR;;;WD)", true},
+		{"everyone deny", base + "(D;;FA;;;WD)", true},
+		{"inherit-only grant", base + "(A;OICIIO;FA;;;WD)", true},
+		{"everyone write-data", base + "(A;;0x2;;;WD)", false},
+		{"users generic write", base + "(A;;GW;;;BU)", false},
+		{"everyone delete", base + "(A;;SD;;;WD)", false},
+		{"everyone write-dac", base + "(A;;WD;;;WD)", false},
+		{"conditional callback allow", base + "(XA;;FA;;;WD;(Member_of {SID(BA)}))", false},
+		{"conditional allow for self", base + "(XA;;FR;;;" + u + ";(Member_of {SID(BA)}))", false},
+		{"object allow", base + "(OA;;FA;bf967aba-0de6-11d0-a285-00aa003049e2;;WD)", false},
+		{"conditional deny", base + "(XD;;FA;;;WD;(Member_of {SID(BA)}))", true},
+		{"owner everyone", "O:WD" + base[len("O:"+u):], false},
+		{"null dacl", "O:" + u + "D:NO_ACCESS_CONTROL", false},
+	}
+	for _, c := range cases {
+		sd, err := windows.SecurityDescriptorFromString(c.sddl)
+		if err != nil {
+			t.Fatalf("%s: SDDL %q: %v", c.name, c.sddl, err)
+		}
+		err = checkDescriptor(sd, c.name)
+		if c.safe && err != nil {
+			t.Errorf("%s: refused: %v", c.name, err)
+		}
+		if !c.safe && err == nil {
+			t.Errorf("%s: accepted", c.name)
+		}
+	}
+}
+
+func icacls(t *testing.T, args ...string) {
+	t.Helper()
+	exe := filepath.Join(os.Getenv("SystemRoot"), "System32", "icacls.exe")
+	if out, err := exec.Command(exe, args...).CombinedOutput(); err != nil {
+		t.Fatalf("icacls %v: %v\n%s", args, err, out)
+	}
+}
+
+// Regression (re-review #1): the config folder is opened without following
+// junctions and held so it cannot be swapped; reads go through the checked
+// handle.
+func TestSafeDir(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, ".bruny")
+	if err := MkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenSafeDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CheckExisting("config.json"); err != nil {
+		t.Fatalf("missing file: %v", err)
+	}
+	if err := d.WriteFileAtomic("config.json", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := d.ReadPrivateFile("config.json"); err != nil || string(b) != "{}" {
+		t.Fatalf("read: %q %v", b, err)
+	}
+	// While held, the folder cannot be renamed away and replaced.
+	if err := os.Rename(dir, dir+".moved"); err == nil {
+		t.Fatal("the held folder was renamed")
+	}
+	// A file others can change is refused by both read and replace checks.
+	icacls(t, filepath.Join(dir, "config.json"), "/grant", "*S-1-1-0:M")
+	if _, err := d.ReadPrivateFile("config.json"); err == nil {
+		t.Fatal("read a file everyone can modify")
+	}
+	if err := d.CheckExisting("config.json"); err == nil {
+		t.Fatal("accepted an existing destination everyone can modify")
+	}
+	for _, bad := range []string{"..", `a\b`, "c:x", ""} {
+		if _, err := d.ReadPrivateFile(bad); err == nil {
+			t.Errorf("name %q accepted", bad)
+		}
+	}
+	d.Close()
+
+	// A junction in place of the folder is refused, even to a private target.
+	link := filepath.Join(base, "junction")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, dir).CombinedOutput(); err != nil {
+		t.Skipf("mklink /J: %v %s", err, out)
+	}
+	if _, err := OpenSafeDir(link); err == nil || !strings.Contains(err.Error(), "junction") {
+		t.Fatalf("junction accepted: %v", err)
+	}
+	if _, err := OpenSafeDir(filepath.Join(base, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing folder: %v", err)
+	}
+}
+
+// A symlinked config file is refused (skipped without symlink rights).
+func TestSafeDirRefusesSymlinkedFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".bruny")
+	if err := MkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "real.json")
+	if err := WriteFileAtomic(target, []byte("{}"), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "config.json")); err != nil {
+		t.Skipf("cannot create symlinks here: %v", err)
+	}
+	d, err := OpenSafeDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.ReadPrivateFile("config.json"); err == nil {
+		t.Fatal("read through a symlink")
+	}
+	if err := d.CheckExisting("config.json"); err == nil {
+		t.Fatal("accepted a symlink destination")
+	}
+}
+
+// Regression (re-review #5, Windows): a file over the limit is an error,
+// not silently truncated; a file exactly at the limit still reads.
+func TestReadPrivateFileTooLarge(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".bruny")
+	if err := MkdirPrivate(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(filepath.Join(dir, "big.json"), make([]byte, MaxPrivateFileBytes+1), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(filepath.Join(dir, "exact.json"), make([]byte, MaxPrivateFileBytes), true); err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenSafeDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.ReadPrivateFile("big.json"); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("big: %v", err)
+	}
+	if b, err := d.ReadPrivateFile("exact.json"); err != nil || len(b) != MaxPrivateFileBytes {
+		t.Fatalf("exact: %d bytes, %v", len(b), err)
+	}
+}
