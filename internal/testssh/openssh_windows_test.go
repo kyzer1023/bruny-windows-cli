@@ -249,7 +249,11 @@ func testClient(t *testing.T, exe string, c client, setHome bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantProxy := `ProxyCommand "` + filepath.ToSlash(exe) + `" ssh --stdio %n`
+	resolvedExe, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProxy := `ProxyCommand "` + filepath.ToSlash(resolvedExe) + `" ssh --stdio %n`
 	if !strings.Contains(string(gen), wantProxy) {
 		t.Fatalf("generated config lacks %q:\n%s", wantProxy, gen)
 	}

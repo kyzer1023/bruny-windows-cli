@@ -16,16 +16,21 @@ import (
 
 func wantPrivate(t *testing.T, path string, dir bool) {
 	t.Helper()
-	sec, err := Inspect(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	user, err := CurrentUserSID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sec.Owner != user {
-		t.Errorf("owner = %s, want current user %s", sec.Owner, user)
+	wantPrivateWithOwner(t, path, dir, user, user)
+}
+
+func wantPrivateWithOwner(t *testing.T, path string, dir bool, user, owner string) {
+	t.Helper()
+	sec, err := Inspect(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sec.Owner != owner {
+		t.Errorf("owner = %s, want %s", sec.Owner, owner)
 	}
 	if !sec.Protected {
 		t.Error("DACL is not protected; inherited entries could apply")
@@ -469,8 +474,17 @@ func TestReadKeyFileRepairsDACL(t *testing.T) {
 	if err := os.WriteFile(key, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if sec, err := Inspect(key); err != nil || sec.Protected {
+	sec, err := Inspect(key)
+	if err != nil || sec.Protected {
 		t.Fatalf("setup: protected=%v %v", sec != nil && sec.Protected, err)
+	}
+	user, err := CurrentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An elevated process can create files owned by BUILTIN\Administrators.
+	if sec.Owner != user && sec.Owner != "S-1-5-32-544" {
+		t.Fatalf("setup: owner = %s, want %s or BUILTIN\\Administrators", sec.Owner, user)
 	}
 	if err := CheckPrivate(key); err == nil {
 		t.Fatal("CheckPrivate accepted an unprotected (inherited) DACL")
@@ -479,7 +493,7 @@ func TestReadKeyFileRepairsDACL(t *testing.T) {
 	if err != nil || !repaired || string(b) != "secret" {
 		t.Fatalf("ReadKeyFile = %q, %v, %v", b, repaired, err)
 	}
-	wantPrivate(t, key, false)
+	wantPrivateWithOwner(t, key, false, user, sec.Owner)
 	if err := CheckPrivate(key); err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +507,7 @@ func TestReadKeyFileRepairsDACL(t *testing.T) {
 	if _, repaired, err := d.ReadKeyFile("id_ed25519"); err != nil || !repaired {
 		t.Fatalf("after grant: repaired=%v %v", repaired, err)
 	}
-	wantPrivate(t, key, false)
+	wantPrivateWithOwner(t, key, false, user, sec.Owner)
 	// A key others can change is refused, not repaired: its content cannot
 	// be trusted.
 	icacls(t, key, "/grant", "*S-1-1-0:M")
