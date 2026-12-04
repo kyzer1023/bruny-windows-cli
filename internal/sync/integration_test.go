@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,6 +276,21 @@ func absentFixture(t *testing.T, base, name string) {
 	}
 }
 
+func requireFixtureEntries(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("%s contains %q, want %q", dir, names, want)
+	}
+}
+
 var fixtureTime = time.Unix(1740000000, 0)
 
 func TestSyncIntegrationRoundTrip(t *testing.T) {
@@ -391,6 +408,204 @@ func TestSyncIntegrationResume(t *testing.T) {
 			t.Skip("set BRUNY_SYNC_LARGE=1 on a Linux test host")
 		}
 		testSyncResume(t, 64<<20, (2<<30)+13)
+	})
+}
+
+func TestSyncResumesFilesBelowThreshold(t *testing.T) {
+	const file = "data.bin"
+	const part = file + ".bruny-part"
+	content := []byte("verified prefix and remaining data")
+	for _, push := range []bool{true, false} {
+		direction := "pull"
+		if push {
+			direction = "push"
+		}
+		for _, scope := range []string{"named file", "directory contents"} {
+			t.Run(direction+"/"+scope, func(t *testing.T) {
+				h := newSyncHarness(t)
+				local, remote := t.TempDir(), fixturePath(h.home, "project")
+				src, dst := remote, local
+				from, to := "project/", local
+				if push {
+					src, dst = local, remote
+					from, to = local+"/", "project/"
+				}
+				if scope == "named file" {
+					from += file
+				}
+				const prefix = len("verified prefix")
+				writeFixture(t, src, file, content, 0644, fixtureTime)
+				writeFixture(t, dst, part, content[:prefix], 0644, fixtureTime)
+				h.mustTransfer(push, from, to, filesync.Options{})
+				requireFixture(t, dst, file, content)
+				absentFixture(t, dst, part)
+				rangeStart := fmt.Sprintf("tail -c +%d ", prefix+1)
+				if push {
+					rangeStart = fmt.Sprintf("\noffset=%d\n", prefix)
+				}
+				if got := h.scriptCount(func(script string) bool { return strings.Contains(script, rangeStart) }); got != 1 {
+					t.Errorf("found %d transfers starting at the verified prefix, want 1", got)
+				}
+			})
+		}
+	}
+}
+
+func TestSyncPushPreservesExcludedPart(t *testing.T) {
+	const file = "data.bin"
+	const part = file + ".bruny-part"
+	content := []byte("new data for the destination")
+	protected := []byte("keep these exact bytes")
+	for _, tc := range []struct {
+		name      string
+		threshold int64
+	}{
+		{"archive", 64},
+		{"chunked", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHarness(t)
+			local, remote := t.TempDir(), fixturePath(h.home, "project")
+			writeFixture(t, local, file, content, 0644, fixtureTime)
+			writeFixture(t, remote, part, protected, 0644, fixtureTime)
+			before := h.remoteScript("set -e; chmod 640 -- \"$HOME/project/" + part + "\"\n" +
+				"stat -c '%s %a' -- \"$HOME/project/" + part + "\"")
+
+			h.mustTransfer(true, fixturePath(local, file), "project/", filesync.Options{
+				Exclude: []string{"*.bruny-part"}, BigThreshold: tc.threshold, ChunkSize: 8,
+			})
+
+			requireFixture(t, remote, file, content)
+			requireFixture(t, remote, part, protected)
+			if after := h.remoteScript("stat -c '%s %a' -- \"$HOME/project/" + part + "\""); after != before {
+				t.Errorf("excluded part size and mode = %q, want %q", after, before)
+			}
+		})
+	}
+}
+
+func TestSyncPushPreservesHashedSiblingWhenPartExcluded(t *testing.T) {
+	h := newSyncHarness(t)
+	local, remote := t.TempDir(), fixturePath(h.home, "project")
+	const file = "data.bin"
+	const part = file + ".bruny-part"
+	sum := sha256.Sum256([]byte(file))
+	hashed := fmt.Sprintf(".bruny-%x.bruny-part", sum[:16])
+	content := []byte("new data for the destination")
+	protected := []byte("keep the excluded partial")
+	sibling := []byte("keep the unrelated hashed sibling")
+	writeFixture(t, local, file, content, 0644, fixtureTime)
+	writeFixture(t, remote, part, protected, 0644, fixtureTime)
+	writeFixture(t, remote, hashed, sibling, 0644, fixtureTime)
+	paths := fmt.Sprintf(`"$HOME/project/%s" "$HOME/project/%s"`, part, hashed)
+	status := "stat -c '%s %a' -- " + paths
+	before := h.remoteScript("set -e; chmod 640 -- " + paths + "\n" + status)
+
+	h.mustTransfer(true, fixturePath(local, file), "project/", filesync.Options{
+		Exclude: []string{part}, BigThreshold: 8, ChunkSize: 8,
+	})
+
+	requireFixture(t, remote, file, content)
+	requireFixture(t, remote, part, protected)
+	requireFixture(t, remote, hashed, sibling)
+	if after := h.remoteScript(status); after != before {
+		t.Errorf("staging siblings' sizes and modes = %q, want %q", after, before)
+	}
+	requireFixtureEntries(t, remote, hashed, file, part)
+}
+
+func TestSyncPushRetriesLostReservation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		chunkFails bool
+	}{
+		{"success", false},
+		{"chunk failure", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSyncHarness(t)
+			local, remote := t.TempDir(), fixturePath(h.home, "project")
+			const file = "data.bin"
+			content := []byte("new data for the destination")
+			writeFixture(t, local, file, content, 0644, fixtureTime)
+
+			shell := h.shell
+			var interrupted atomic.Bool
+			h.shell = func(script string, stdin []byte) fakebruny.ExecResult {
+				result := shell(script, stdin)
+				if result.Exit == 0 && strings.Contains(script, "\nopen_part exclusive\n") && interrupted.CompareAndSwap(false, true) {
+					return fakebruny.ExecResult{CloseCode: wsproto.CodeMachineMoved, CloseReason: "machine moved after reserving staging file"}
+				}
+				return result
+			}
+			if tc.chunkFails {
+				h.interrupt(func(script string) bool { return strings.Contains(script, "oflag=seek_bytes") }, 2, 1011, "test chunk failed")
+			}
+
+			_, warn, err := h.transfer(true, fixturePath(local, file), "project/", filesync.Options{
+				Exclude: []string{"*.bruny-part"}, BigThreshold: 8, ChunkSize: 8,
+			})
+			if !interrupted.Load() {
+				t.Fatal("did not close the connection after reserving the first staging file")
+			}
+			if tc.chunkFails {
+				if wsproto.CloseCode(err) != 1011 {
+					t.Errorf("push after a failed chunk: %v\nstderr: %s", err, warn)
+				}
+				requireFixtureEntries(t, remote)
+				return
+			}
+			if err != nil {
+				t.Errorf("push after lost reservation: %v\nstderr: %s", err, warn)
+			} else {
+				requireFixture(t, remote, file, content)
+			}
+			requireFixtureEntries(t, remote, file)
+		})
+	}
+}
+
+func TestSyncPullResumesSubThresholdFallbackPart(t *testing.T) {
+	h := newSyncHarness(t)
+	const file = "data.bin"
+	sum := sha256.Sum256([]byte(file + "\x001"))
+	part := fmt.Sprintf(".bruny-%x.bruny-part", sum[:16])
+	content := []byte("verified prefix and remaining data")
+	const prefix = len("verified prefix")
+	dst := t.TempDir()
+	writeFixture(t, h.home, file, content, 0644, fixtureTime)
+	writeFixture(t, dst, part, content[:prefix], 0644, fixtureTime)
+	h.mustTransfer(false, file, dst, filesync.Options{})
+	requireFixture(t, dst, file, content)
+	absentFixture(t, dst, part)
+	rangeStart := fmt.Sprintf("tail -c +%d ", prefix+1)
+	if got := h.scriptCount(func(script string) bool { return strings.Contains(script, rangeStart) }); got != 1 {
+		t.Errorf("found %d transfers starting at the verified prefix, want 1", got)
+	}
+}
+
+func TestSyncDryRunCreatesEmptyDestination(t *testing.T) {
+	t.Run("push", func(t *testing.T) {
+		h := newSyncHarness(t)
+		out := h.mustTransfer(true, t.TempDir()+"/", "missing folder/", filesync.Options{DryRun: true, Machine: "box"})
+		if !strings.HasPrefix(out, "create box:~/missing folder/\n") {
+			t.Errorf("dry run should plan directory creation, got %q", out)
+		}
+		absentFixture(t, h.home, "missing folder")
+	})
+	t.Run("pull", func(t *testing.T) {
+		h := newSyncHarness(t)
+		if err := os.Mkdir(fixturePath(h.home, "empty"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		dst := fixturePath(t.TempDir(), "missing folder")
+		out := h.mustTransfer(false, "empty/", dst, filesync.Options{DryRun: true})
+		if !strings.HasPrefix(out, "create "+filepath.ToSlash(dst)+"/\n") {
+			t.Errorf("dry run should plan directory creation, got %q", out)
+		}
+		if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+			t.Fatalf("dry run modified %q: %v", dst, err)
+		}
 	})
 }
 

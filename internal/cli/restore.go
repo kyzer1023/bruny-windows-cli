@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
+	"github.com/kyzer1023/bruny-windows-cli/internal/termtext"
 )
 
 func cmdRestore(ctx context.Context, e *env, args []string) error {
@@ -43,7 +44,7 @@ func cmdRestore(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	vmName, snapshotName := terminalText(vm.Name), terminalText(snapshot.Name)
+	vmName, snapshotName := termtext.Escape(vm.Name), termtext.Escape(snapshot.Name)
 	restoreLabel := "Restoring " + vmName + " to the snapshot " + snapshotName
 	if !*yes {
 		prompt := restoreLabel + " discards changes made since that snapshot.\n"
@@ -63,7 +64,7 @@ func cmdRestore(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	if undo := res.UndoSnapshot; !*asJSON && undo != nil && undo.ID != "" {
-		e.outf("To undo within 7 days, run \"bruny restore %s %s\".\n", vmName, terminalText(undo.ID))
+		e.outf("To undo within 7 days, run \"bruny restore %s %s\".\n", vmName, termtext.Escape(undo.ID))
 	}
 	if !*noWait {
 		if res.Accepted && (res.Operation == nil || strings.TrimSpace(res.Operation.ID) == "") {
@@ -86,7 +87,7 @@ func cmdRestore(ctx context.Context, e *env, args []string) error {
 }
 
 func newestRestoreSnapshot(ctx context.Context, c *api.Client, vm *api.VM) (api.Snapshot, error) {
-	snapshots, err := c.ListSnapshotsForVM(ctx, vm.ID)
+	snapshots, err := c.ListSnapshots(ctx, api.SnapshotScopeAll, vm.ID)
 	if err != nil {
 		return api.Snapshot{}, err
 	}
@@ -97,7 +98,7 @@ func newestRestoreSnapshot(ctx context.Context, c *api.Client, vm *api.VM) (api.
 		}
 	}
 	if newest.ID == "" {
-		name := terminalText(vm.Name)
+		name := termtext.Escape(vm.Name)
 		return api.Snapshot{}, fmt.Errorf("%s has no ready snapshot to restore. Run \"bruny snapshot create %s\" to take one", name, name)
 	}
 	return newest, nil

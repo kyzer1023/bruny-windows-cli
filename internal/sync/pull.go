@@ -53,7 +53,12 @@ func (s *session) pull(ctx context.Context, entries []Entry, parts map[string]in
 	if err := dest.create(); err != nil {
 		return err
 	}
-	var small, big, dirs []Entry
+	type chunkedFile struct {
+		entry      Entry
+		resumePart string
+	}
+	var small, dirs []Entry
+	var big []chunkedFile
 	names := make(map[string]Entry, len(s.source)+len(entries))
 	reserved := make(map[string]bool, len(s.source)+len(entries))
 	for _, list := range [][]Entry{s.source, entries} {
@@ -62,12 +67,34 @@ func (s *session) pull(ctx context.Context, entries []Entry, parts map[string]in
 			reserved[pullNameKey(e.Rel)] = true
 		}
 	}
-	for _, e := range entries {
-		if e.Kind == KindFile && e.Size >= s.opts.BigThreshold && e.Size > 0 {
-			big = append(big, e)
-		} else {
-			small = append(small, e)
+	partsByDir := make(map[string]map[string]bool)
+	for part := range parts {
+		dir, leaf := path.Dir(part), path.Base(part)
+		key := pullNameKey(dir)
+		if partsByDir[key] == nil {
+			partsByDir[key] = make(map[string]bool)
 		}
+		partsByDir[key][pullNameKey(leaf)] = true
+	}
+	for _, e := range entries {
+		if e.Kind == KindFile {
+			if e.Size >= s.opts.BigThreshold && e.Size > 0 {
+				big = append(big, chunkedFile{entry: e})
+				continue
+			}
+			siblings := partsByDir[pullNameKey(path.Dir(e.Rel))]
+			if len(siblings) > 0 || e.Rel == s.namedFile {
+				part, err := s.findPullPart(dest, e, siblings, reserved)
+				if err != nil {
+					return err
+				}
+				if part != "" {
+					big = append(big, chunkedFile{entry: e, resumePart: part})
+					continue
+				}
+			}
+		}
+		small = append(small, e)
 		if e.Kind == KindDir {
 			dirs = append(dirs, e)
 		}
@@ -75,15 +102,14 @@ func (s *session) pull(ctx context.Context, entries []Entry, parts map[string]in
 	// Each archive is fully validated before its staging handles are published.
 	// Limit the number of handles held while unpacking a large directory.
 	const archiveBatchSize = 128
-	warnedSymlinkPrivilege := false
 	for batch := range slices.Chunk(small, archiveBatchSize) {
-		if err := s.pullArchive(ctx, dest, batch, names, reserved, &warnedSymlinkPrivilege); err != nil {
+		if err := s.pullArchive(ctx, dest, batch, names, reserved); err != nil {
 			return err
 		}
 		s.advance(len(batch), fileBytes(batch))
 	}
-	for _, e := range big {
-		if err := s.pullBig(ctx, dest, e, parts, reserved); err != nil {
+	for _, f := range big {
+		if err := s.pullBig(ctx, dest, f.entry, f.resumePart, parts, reserved); err != nil {
 			return err
 		}
 		s.advance(1, 0)
@@ -114,7 +140,7 @@ func pullNameKey(rel string) string {
 	return rel
 }
 
-func (s *session) pullArchive(ctx context.Context, dest *pullDestination, entries []Entry, names map[string]Entry, reserved map[string]bool, warnedSymlinkPrivilege *bool) (result error) {
+func (s *session) pullArchive(ctx context.Context, dest *pullDestination, entries []Entry, names map[string]Entry, reserved map[string]bool) (result error) {
 	wanted := make(map[string]Entry, len(entries))
 	var input strings.Builder
 	for _, e := range entries {
@@ -223,9 +249,11 @@ func (s *session) pullArchive(ctx context.Context, dest *pullDestination, entrie
 			if err != nil {
 				return err
 			}
-			if skipped && !*warnedSymlinkPrivilege && s.opts.Warn != nil {
-				fmt.Fprintln(s.opts.Warn, "warning: skipped symbolic links because Windows requires Developer Mode or elevated privileges to create them")
-				*warnedSymlinkPrivilege = true
+			if skipped {
+				s.skippedLinks++
+				if s.skippedLinks == 1 && s.opts.Warn != nil {
+					fmt.Fprintln(s.opts.Warn, "warning: skipped symbolic links because Windows requires Developer Mode or elevated privileges to create them")
+				}
 			}
 		}
 	}
@@ -353,7 +381,7 @@ func (s *session) pullLinkKind(e Entry, entries map[string]Entry) Kind {
 	return KindFile
 }
 
-func (s *session) pullBig(ctx context.Context, dest *pullDestination, e Entry, parts map[string]int64, reserved map[string]bool) (result error) {
+func (s *session) pullBig(ctx context.Context, dest *pullDestination, e Entry, resumePart string, parts map[string]int64, reserved map[string]bool) (result error) {
 	if s.opts.ChunkSize <= 0 {
 		return errors.New("pull chunk size must be positive")
 	}
@@ -362,7 +390,7 @@ func (s *session) pullBig(ctx context.Context, dest *pullDestination, e Entry, p
 		return err
 	}
 	defer parent.close()
-	part, f, off, err := s.openPullPart(ctx, parent, e, parts, reserved)
+	part, f, off, err := s.openPullPart(ctx, parent, e, resumePart, parts, reserved)
 	if err != nil {
 		return err
 	}
@@ -490,16 +518,65 @@ func (s *session) tempPullStage(parent *pullParent, rel string, reserved map[str
 	return "", nil, unavailablePullStage(rel)
 }
 
-func (s *session) openPullPart(ctx context.Context, parent *pullParent, e Entry, parts map[string]int64, reserved map[string]bool) (string, *os.File, int64, error) {
-	for i := range pullStageAttempts {
-		part := e.Rel + partSuffix
-		if i > 0 {
-			sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", e.Rel, i)))
-			part = path.Join(path.Dir(e.Rel), fmt.Sprintf(".bruny-%x%s", sum[:16], partSuffix))
+func (s *session) pullPartNames(rel, first string, reserved map[string]bool) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if first != "" && !yield(first) {
+			return
 		}
-		if !s.pullStageAllowed(part, reserved) || len(path.Base(part)) > 255 || validRel(part, runtime.GOOS == "windows") != nil {
+		for i := range pullStageAttempts {
+			part := rel + partSuffix
+			if i > 0 {
+				sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d", rel, i)))
+				part = path.Join(path.Dir(rel), fmt.Sprintf(".bruny-%x%s", sum[:16], partSuffix))
+			}
+			if part == first || !s.pullStageAllowed(part, reserved) || len(path.Base(part)) > 255 || validRel(part, runtime.GOOS == "windows") != nil {
+				continue
+			}
+			if !yield(part) {
+				return
+			}
+		}
+	}
+}
+
+func (s *session) findPullPart(dest *pullDestination, e Entry, siblings, reserved map[string]bool) (string, error) {
+	var parent *pullParent
+	for part := range s.pullPartNames(e.Rel, "", reserved) {
+		// A named file's staging siblings aren't present in its listing.
+		if e.Rel != s.namedFile && !siblings[pullNameKey(path.Base(part))] {
 			continue
 		}
+		if parent == nil {
+			var err error
+			parent, err = dest.openParent(e.Rel, false)
+			if errors.Is(err, os.ErrNotExist) {
+				return "", nil
+			}
+			if err != nil {
+				return "", err
+			}
+			defer parent.close()
+		}
+		info, err := parent.inspectPart(part)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if resumablePullPart(info, e.Size) && (info.Mode().Perm()&0200 != 0 || info.Size() == e.Size) {
+			return part, nil
+		}
+	}
+	return "", nil
+}
+
+func resumablePullPart(info os.FileInfo, size int64) bool {
+	return info.Mode().IsRegular() && !pullReparse(info) && info.Size() <= size
+}
+
+func (s *session) openPullPart(ctx context.Context, parent *pullParent, e Entry, resumePart string, parts map[string]int64, reserved map[string]bool) (string, *os.File, int64, error) {
+	for part := range s.pullPartNames(e.Rel, resumePart, reserved) {
 		expected, listed := parts[part]
 		info, err := parent.inspectPart(part)
 		if errors.Is(err, os.ErrNotExist) {
@@ -509,7 +586,7 @@ func (s *session) openPullPart(ctx context.Context, parent *pullParent, e Entry,
 		if err != nil {
 			return "", nil, 0, err
 		}
-		if !info.Mode().IsRegular() || pullReparse(info) || info.Size() > e.Size {
+		if !resumablePullPart(info, e.Size) {
 			continue
 		}
 		if !listed {

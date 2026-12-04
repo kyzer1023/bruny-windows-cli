@@ -104,10 +104,10 @@ func TestPushWindowsAllowsNamedLeafLink(t *testing.T) {
 		return fakebruny.ExecResult{Stdout: []byte(magic + "N\x00")}
 	})
 	var out bytes.Buffer
-	if err := Run(t.Context(), dialer, vm, true, name, "~/destination", Options{DryRun: true, Out: &out}); err != nil {
+	if err := Run(t.Context(), dialer, vm, true, name, "~/destination", Options{DryRun: true, Machine: "box", Out: &out}); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != "copy \"link\"\n" {
+	if got := out.String(); got != "copy   link\nWould copy 1 file (0 B) to box:~/destination and delete 0 paths; 0 paths already match.\n" {
 		t.Errorf("named symbolic link plan = %q", got)
 	}
 }

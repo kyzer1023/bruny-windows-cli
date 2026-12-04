@@ -27,8 +27,9 @@ func (s *Server) fork(fromSnapshot bool) http.HandlerFunc {
 			return
 		}
 		req := struct {
-			Name  string `json:"name"`
-			Count int    `json:"count"`
+			AgentLogins *bool  `json:"agent_logins"`
+			Count       int    `json:"count"`
+			Name        string `json:"name"`
 		}{Count: 1}
 		if err := json.Unmarshal(body, &req); err != nil {
 			writeErr(w, 400, "invalid_request", "The request body is not valid JSON.")

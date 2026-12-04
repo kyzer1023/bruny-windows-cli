@@ -661,24 +661,24 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request, v *vm) {
 	defer s.mu.Unlock()
 	var o *op
 	switch body.Action {
-	case "pause":
+	case "stop":
 		if v.DesiredState == "stopped" && v.Status == "stopped" {
 			writeJSON(w, 200, map[string]any{"vm": v, "operation": nil})
 			return
 		}
 		v.DesiredState = "stopped"
-		o = s.newOp("pause", func() { v.Status = "stopped"; reason := "user"; v.PausedReason = &reason })
-	case "resume":
+		o = s.newOp("stop", func() { v.Status = "stopped"; reason := "user"; v.PausedReason = &reason })
+	case "start":
 		if v.DesiredState == "running" && v.Status == "running" {
 			writeJSON(w, 200, map[string]any{"vm": v, "operation": nil})
 			return
 		}
 		v.DesiredState = "running"
-		o = s.newOp("resume", func() { v.Status = "running"; v.PausedReason = nil })
+		o = s.newOp("start", func() { v.Status = "running"; v.PausedReason = nil })
 	case "reboot":
 		o = s.newOp("reboot", nil)
 	default:
-		writeErr(w, 400, "invalid_action", "The action is pause, resume or reboot.")
+		writeErr(w, 400, "invalid_action", "The action is stop, start or reboot.")
 		return
 	}
 	writeJSON(w, 202, map[string]any{"vm": v, "operation": o.view()})

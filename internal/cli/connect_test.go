@@ -198,36 +198,55 @@ func TestSSHShell(t *testing.T) {
 	}
 }
 
-func TestSSHEscapeDetach(t *testing.T) {
+func TestSSHForwardsEscapeSequence(t *testing.T) {
 	h := newHarness(t)
 	h.signIn()
 	h.fb.AddVM("box", "default-4g")
 	term := newScriptTerm()
+	defer term.w.Close()
 	h.term = term
-	term.typeAfterOpen(h.fb, "~.")
-	h.run("ssh", "box").want(t, 0, "Connection to box closed.")
+	term.typeAfterOpen(h.fb, "~", ".", "\rexit\r")
+	h.run("ssh", "box").want(t, 0)
+	var input []byte
+	for _, m := range lastWS(t, h.fb).Messages() {
+		if m.Binary {
+			input = append(input, m.Data...)
+		}
+	}
+	if string(input) != "~.\rexit\r" {
+		t.Fatalf("SSH input %q", input)
+	}
 }
 
 func TestAttachNewThenResumed(t *testing.T) {
 	h := newHarness(t)
 	h.signIn()
 	h.fb.AddVM("box", "default-4g")
+	h.fb.WS.ShellGreeting = []byte("ready\r\n")
 
 	term := newScriptTerm()
 	h.term = term
-	term.typeAfterOpen(h.fb, "echo hi\r", "~.")
-	h.run("attach", "box").want(t, 0, `Left box's session running. "bruny attach box" or the dashboard picks it up.`)
-	if out := term.output(); out != "Started a new session on box.\r\n" || strings.Contains(out, "5379") {
-		t.Fatalf("terminal %q", out)
+	h.stderrTTY = true
+	term.typeAfterOpen(h.fb, "echo hi\r", "~", ".")
+	r := h.run("attach", "box")
+	r.want(t, 0)
+	want := "Started a new session on box.\r\n" + `Left box's session running. "bruny attach box" or the dashboard picks it up.` + "\n"
+	if r.stderr != want || r.stdout != "" || term.output() != "ready\r\n" {
+		t.Fatalf("stdout %q, stderr %q, terminal %q", r.stdout, r.stderr, term.output())
+	}
+	s := lastWS(t, h.fb)
+	if code, _ := s.ClientClose(); code != 1000 {
+		t.Fatalf("client close %d, want 1000", code)
 	}
 
 	term2 := newScriptTerm()
 	h.term = term2
+	h.stderrTTY = false
 	term2.typeAfterOpen(h.fb, "exit\r")
-	h.run("attach", "box").want(t, 0, "The session on box ended.")
-	out := term2.output()
-	if !strings.HasPrefix(out, "Resumed the session on box, started 1h30m ago.\r\n") || !strings.Contains(out, "echo hi\r") {
-		t.Fatalf("terminal %q", out)
+	r = h.run("attach", "box")
+	r.want(t, 0)
+	if r.stderr != "Resumed the session on box, started 1h30m ago.\nThe session on box ended.\n" || r.stdout != "" || term2.output() != "echo hi\rready\r\n" {
+		t.Fatalf("stdout %q, stderr %q, terminal %q", r.stdout, r.stderr, term2.output())
 	}
 }
 

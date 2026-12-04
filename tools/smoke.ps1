@@ -21,6 +21,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($env:NO_COLOR -and $PSVersionTable.PSVersion -ge [version]'7.4') {
+    $PSStyle.OutputRendering = 'PlainText'
+}
 
 function Invoke-SmokeProcess {
     param(
@@ -396,12 +399,12 @@ if (-not [Uri]::TryCreate($BaseUrl, [UriKind]::Absolute, [ref]$origin) -or
     throw 'BaseUrl must be an HTTPS URL or a loopback HTTP URL, without credentials, query, or fragment.'
 }
 
-$BrunyExe = [string](Get-Command -Name $BrunyExe -CommandType Application -TotalCount 1).Source
+$BrunyExe = [string](Get-Command -Name $BrunyExe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
 $Region = $Region.ToLowerInvariant()
 $Plan = $Plan.ToLowerInvariant()
-$cmdExe = [string](Get-Command cmd.exe -CommandType Application -TotalCount 1).Source
-$curlExe = [string](Get-Command curl.exe -CommandType Application -TotalCount 1).Source
-$taskkill = [string](Get-Command taskkill.exe -CommandType Application -TotalCount 1).Source
+$cmdExe = [string](Get-Command cmd.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
+$curlExe = [string](Get-Command curl.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
+$taskkill = [string](Get-Command taskkill.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source
 . (Join-Path $PSScriptRoot 'smoke-windows.ps1')
 
 $name = 'wincli-smoke-' + [DateTime]::UtcNow.ToString('yyyyMMddHHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 12)

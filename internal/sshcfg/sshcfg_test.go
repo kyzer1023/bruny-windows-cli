@@ -44,6 +44,7 @@ Host my-box
   IdentityFile ~/.bruny/id_ed25519
   IdentitiesOnly yes
   UserKnownHostsFile ~/.bruny/known_hosts
+  ServerAliveInterval 30
 
 Host web
   User user
@@ -51,6 +52,7 @@ Host web
   IdentityFile ~/.bruny/id_ed25519
   IdentitiesOnly yes
   UserKnownHostsFile ~/.bruny/known_hosts
+  ServerAliveInterval 30
 `
 	if string(got) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
@@ -192,14 +194,14 @@ func TestAddIncludeGolden(t *testing.T) {
 		name, in, want string
 		changed        bool
 	}{
-		{"empty", "", line + "\n", true},
-		{"lf", "Host a\n  User x\n", line + "\nHost a\n  User x\n", true},
-		{"crlf", "Host a\r\n  User x\r\n", line + "\r\nHost a\r\n  User x\r\n", true},
-		{"mixed uses crlf", "# c\nHost a\r\n", line + "\r\n# c\nHost a\r\n", true},
-		{"bom lf", bom + "Host a\n", bom + line + "\nHost a\n", true},
-		{"bom crlf", bom + "Host a\r\n", bom + line + "\r\nHost a\r\n", true},
-		{"no final newline", "Host a", line + "\nHost a", true},
-		{"global options kept", "ServerAliveInterval 30\nHost a\n", line + "\nServerAliveInterval 30\nHost a\n", true},
+		{"empty", "", line + "\n\n", true},
+		{"lf", "Host a\n  User x\n", line + "\n\nHost a\n  User x\n", true},
+		{"crlf", "Host a\r\n  User x\r\n", line + "\r\n\r\nHost a\r\n  User x\r\n", true},
+		{"mixed uses crlf", "# c\nHost a\r\n", line + "\r\n\r\n# c\nHost a\r\n", true},
+		{"bom lf", bom + "Host a\n", bom + line + "\n\nHost a\n", true},
+		{"bom crlf", bom + "Host a\r\n", bom + line + "\r\n\r\nHost a\r\n", true},
+		{"no final newline", "Host a", line + "\n\nHost a", true},
+		{"global options kept", "ServerAliveInterval 30\nHost a\n", line + "\n\nServerAliveInterval 30\nHost a\n", true},
 		{"existing", "Include ~/.bruny/ssh_config\nHost a\n", "", false},
 		{"existing later at top level", "ServerAliveInterval 30\ninclude ~/.bruny/ssh_config\nHost a\n", "", false},
 		{"equals form", "Include=~/.bruny/ssh_config\n", "", false},
@@ -207,11 +209,11 @@ func TestAddIncludeGolden(t *testing.T) {
 		{"relative", "Include ../.bruny/ssh_config\n", "", false},
 		{"indented with tab", "\tInclude ~/.bruny/ssh_config\n", "", false},
 		{"bom then existing", bom + "Include ~/.bruny/ssh_config\n", "", false},
-		{"trapped in host", "Host a\n  Include ~/.bruny/ssh_config\n", line + "\nHost a\n  Include ~/.bruny/ssh_config\n", true},
-		{"trapped in match", "Match all\nInclude ~/.bruny/ssh_config\n", line + "\nMatch all\nInclude ~/.bruny/ssh_config\n", true},
-		{"commented out", "# Include ~/.bruny/ssh_config\n", line + "\n# Include ~/.bruny/ssh_config\n", true},
-		{"other file", "Include ~/.bruny/ssh_config.old\n", line + "\nInclude ~/.bruny/ssh_config.old\n", true},
-		{"not bruny", "Include ~/.notbruny/ssh_config\n", line + "\nInclude ~/.notbruny/ssh_config\n", true},
+		{"trapped in host", "Host a\n  Include ~/.bruny/ssh_config\n", line + "\n\nHost a\n  Include ~/.bruny/ssh_config\n", true},
+		{"trapped in match", "Match all\nInclude ~/.bruny/ssh_config\n", line + "\n\nMatch all\nInclude ~/.bruny/ssh_config\n", true},
+		{"commented out", "# Include ~/.bruny/ssh_config\n", line + "\n\n# Include ~/.bruny/ssh_config\n", true},
+		{"other file", "Include ~/.bruny/ssh_config.old\n", line + "\n\nInclude ~/.bruny/ssh_config.old\n", true},
+		{"not bruny", "Include ~/.notbruny/ssh_config\n", line + "\n\nInclude ~/.notbruny/ssh_config\n", true},
 	}
 	isTarget := includeTestPaths(t).IncludeMatcher()
 	for _, c := range cases {
@@ -252,7 +254,7 @@ func TestEnsureIncludeFiles(t *testing.T) {
 	}
 	cfg := filepath.Join(p.SSH, UserConfig)
 	b, _ := os.ReadFile(cfg)
-	if string(b) != res.Line+"\n" {
+	if string(b) != res.Line+"\n\n" {
 		t.Fatalf("config %q", b)
 	}
 	if _, err := os.Stat(filepath.Join(p.SSH, BackupFile)); !errors.Is(err, os.ErrNotExist) {
@@ -273,7 +275,7 @@ func TestEnsureIncludeFiles(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 	b, _ = os.ReadFile(cfg)
-	if want := "\xef\xbb\xbf" + res.Line + "\r\nHost a\r\n  User x\r\n"; string(b) != want {
+	if want := "\xef\xbb\xbf" + res.Line + "\r\n\r\nHost a\r\n  User x\r\n"; string(b) != want {
 		t.Fatalf("config %q want %q", b, want)
 	}
 	bk, _ := os.ReadFile(filepath.Join(p.SSH, BackupFile))

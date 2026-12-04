@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -104,23 +105,38 @@ func TestExecHeaderNotAccepted(t *testing.T) {
 	}
 }
 
-func TestExecLongCommandUsesMessage(t *testing.T) {
-	fb, d, id := setup(t)
-	cmd := "echo " + strings.Repeat("a", 4000) // base64 is over 4 KiB
-	var out bytes.Buffer
-	code, tr, err := d.ExecTrace(context.Background(), id, ExecOptions{Command: cmd, Stdout: &out, Stderr: io.Discard})
-	if err != nil || code != 0 || out.String() != strings.Repeat("a", 4000)+"\n" {
-		t.Fatalf("code %d err %v", code, err)
-	}
-	if tr.HeaderSent {
-		t.Fatal("a long command must not go in the header")
-	}
-	s := lastSession(t, fb)
-	if s.Header.Get("X-Bruny-Command") != "" || s.HeaderAccepted {
-		t.Fatal("header was sent")
-	}
-	if got := texts(s.Messages()); !strings.HasPrefix(got[0], `{"command":"echo aaa`) {
-		t.Fatalf("first message %.40q", got[0])
+func TestExecCommandHeaderBoundary(t *testing.T) {
+	// Include multibyte characters to distinguish byte length from rune count.
+	payload := "a" + strings.Repeat("é", 2045)
+	for _, c := range []struct {
+		name, payload string
+		header        bool
+	}{
+		{"4096 bytes", payload, true},
+		{"4097 bytes", payload + "a", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fb, d, id := setup(t)
+			cmd := "echo " + c.payload
+			var out bytes.Buffer
+			code, err := d.Exec(context.Background(), id, ExecOptions{Command: cmd, Stdout: &out})
+			if err != nil || code != 0 || out.String() != c.payload+"\n" {
+				t.Fatalf("code %d, err %v, stdout length %d", code, err, out.Len())
+			}
+			s := lastSession(t, fb)
+			header := s.Header.Get("X-Bruny-Command")
+			msgs := s.Messages()
+			if c.header {
+				if header != base64.StdEncoding.EncodeToString([]byte(cmd)) || len(msgs) != 1 || msgs[0].Binary || msgs[0].Text() != `{"eof":true}` {
+					t.Fatalf("header length %d, received %d frames, want command header and EOF frame", len(header), len(msgs))
+				}
+				return
+			}
+			want := `{"command":"` + cmd + `"}`
+			if header != "" || len(msgs) != 2 || msgs[0].Binary || msgs[0].Text() != want || msgs[1].Binary || msgs[1].Text() != `{"eof":true}` {
+				t.Fatalf("header length %d, received %d frames, want command frame followed by EOF", len(header), len(msgs))
+			}
+		})
 	}
 }
 

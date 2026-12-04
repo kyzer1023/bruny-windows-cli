@@ -10,11 +10,12 @@ import (
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
 	"github.com/kyzer1023/bruny-windows-cli/internal/sshcfg"
+	"github.com/kyzer1023/bruny-windows-cli/internal/termtext"
 	"github.com/kyzer1023/bruny-windows-cli/internal/wsproto"
 )
 
-// ExitProxy is the exit status of "ssh --stdio" on any failure: OpenSSH
-// reports a ProxyCommand that exits 255 as a connection failure.
+// ExitProxy is the exit status of "ssh --stdio" on connection failure,
+// following OpenSSH's ProxyCommand convention.
 const ExitProxy = 255
 
 // codeError prints err and exits with code.
@@ -251,7 +252,7 @@ func (e *env) sshUpdate(ctx context.Context, refs []string) error {
 	}
 	for _, vm := range targets {
 		if !running(vm) {
-			e.outf("  %-*s  %s; its key is installed on the first \"ssh %s\", which wakes it\n", width, vm.Name, terminalText(api.StateWord(vm.Status)), vm.Name)
+			e.outf("  %-*s  %s; its key is installed on the first \"ssh %s\", which wakes it\n", width, vm.Name, termtext.Escape(api.StateWord(vm.Status)), vm.Name)
 			continue
 		}
 		keys, err := e.setUpMachine(ctx, d, vm, key)
@@ -427,7 +428,7 @@ func (e *env) sshCheck(ctx context.Context) error {
 // recorded, or this key's fingerprint not recorded as installed on that
 // machine id), bruny's key is installed and the host keys are recorded
 // before the tunnel opens, so ssh can verify the machine.
-func (e *env) sshStdio(ctx context.Context, ref string, port int, noWake bool) error {
+func (e *env) sshStdio(ctx context.Context, ref string, noWake bool) error {
 	c, err := e.authed()
 	if err != nil {
 		return err
@@ -476,7 +477,7 @@ func (e *env) sshStdio(ctx context.Context, ref string, port int, noWake bool) e
 	// Only a refused upgrade is retried: then no input has been read and
 	// no output written, so a second try cannot corrupt the SSH stream.
 	err = withRetry(ctx, func() error {
-		err := d.Tunnel(ctx, vm.ID, port, e.io.Stdin, e.io.Stdout)
+		err := d.Tunnel(ctx, vm.ID, wsproto.DefaultTCPPort, e.io.Stdin, e.io.Stdout)
 		var ae *api.Error
 		if err != nil && !errors.As(err, &ae) {
 			return &noRetry{err}

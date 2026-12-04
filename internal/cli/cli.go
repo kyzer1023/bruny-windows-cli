@@ -118,7 +118,7 @@ func init() {
 		{name: "set", summary: "show or change a machine's auto-pause and auto-wake", usage: "set NAME [--idle MINUTES|never|default] [--auto-wake on|off|default]", run: cmdSet},
 		{name: "host", summary: "manage links to machine ports", usage: hostUsage, run: cmdHost},
 		{name: "snapshot", aliases: []string{"snapshots"}, summary: "create and manage machine snapshots", usage: "snapshot [create|list|show|rename|share|unshare|delete] [arguments]", run: cmdSnapshot},
-		{name: "fork", summary: "make machines from a machine or snapshot", usage: "fork MACHINE|SNAPSHOT [--machine|--snapshot] [--name NAME] [--count N] [--no-wait] [--json]", run: cmdFork},
+		{name: "fork", summary: "make machines from a machine or snapshot", usage: "fork MACHINE|SNAPSHOT [--machine|--snapshot] [--name NAME] [--count N] [--no-agent-logins] [--no-wait] [--json]", run: cmdFork},
 		{name: "restore", summary: "restore a machine from a snapshot", usage: "restore MACHINE [SNAPSHOT] [--no-undo] [--yes|-y] [--no-wait] [--json]", run: cmdRestore},
 		{name: "version", summary: "print the version", usage: "version", run: cmdVersion},
 		{name: "update", summary: "check for or install a Bruny release", usage: "update [--check] [--force]", run: cmdUpdate},
@@ -144,8 +144,8 @@ func lookup(name string) *command {
 // exit code.
 func Main(ctx context.Context, args []string, io *IO) int {
 	if len(args) == 0 {
-		printUsage(io.Stdout)
-		return ExitOK
+		printUsage(io.Stderr)
+		return ExitUsage
 	}
 	name := args[0]
 	switch name {

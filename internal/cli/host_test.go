@@ -71,6 +71,16 @@ func TestHostLifecycle(t *testing.T) {
 	if body := lastBody(t, h.fb, http.MethodPatch, mutationPath); body["public"] != false || len(body) != 1 {
 		t.Fatalf("protect body = %v", body)
 	}
+	publicLink := hostJSON[api.Link](t, h.run("host", "public", "box", "65535", "--json"))
+	if publicLink.ID != link.ID || publicLink.VMID != vmID || publicLink.Port != 65535 ||
+		!publicLink.IsPublic() || publicLink.URL != strings.SplitN(link.URL, "?", 2)[0] {
+		t.Fatalf("host public --json = %+v", publicLink)
+	}
+	protectedLink := hostJSON[api.Link](t, h.run("host", "protect", "--json", "box", "65535"))
+	if protectedLink.ID != link.ID || protectedLink.VMID != vmID || protectedLink.Port != 65535 ||
+		protectedLink.IsPublic() || !strings.Contains(protectedLink.URL, "?_token=") {
+		t.Fatalf("host protect --json = %+v", protectedLink)
+	}
 	newName := "a" + strings.Repeat("-", 38) + "9"
 	renamed := hostJSON[api.Link](t, h.run("host", "rename", "box", "65535", "--json", newName))
 	if renamed.ID != link.ID || renamed.Name != newName || renamed.IsPublic() || !strings.Contains(renamed.URL, "://"+newName+".") || !strings.Contains(renamed.URL, "?_token=") {
@@ -159,7 +169,7 @@ func TestHostArgumentValidationAndHelp(t *testing.T) {
 		{[]string{"box", "80", "extra"}, "needs a machine and port"},
 		{[]string{"list", "a", "b"}, "at most one machine"},
 		{[]string{"public", "box"}, "needs a machine and port"},
-		{[]string{"protect", "box", "80", "--json"}, "unknown option"},
+		{[]string{"rm", "box", "80", "--json"}, "unknown option"},
 		{[]string{"rm", "box"}, "needs a machine and port"},
 		{[]string{"rename", "box", "80"}, "new link name"},
 		{[]string{"rename", "box", "80", "ab"}, "3 to 40"},

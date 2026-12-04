@@ -12,6 +12,7 @@ import (
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
 	"github.com/kyzer1023/bruny-windows-cli/internal/console"
+	"github.com/kyzer1023/bruny-windows-cli/internal/termtext"
 	"github.com/kyzer1023/bruny-windows-cli/internal/wsproto"
 )
 
@@ -39,17 +40,17 @@ func (e *env) ready(ctx context.Context, c *api.Client, ref string, noWake bool)
 		return vm, nil
 	}
 	paused := vm.Status == "stopped" || vm.Status == "stopping" || vm.DesiredState == "stopped"
-	name := terminalText(vm.Name)
+	name := termtext.Escape(vm.Name)
 	if noWake {
 		if paused {
-			return nil, fmt.Errorf("%s is %s, and --no-wake was given. \"bruny resume %s\" starts it", name, terminalText(api.StateWord(vm.Status)), name)
+			return nil, fmt.Errorf("%s is %s, and --no-wake was given. \"bruny resume %s\" starts it", name, termtext.Escape(api.StateWord(vm.Status)), name)
 		}
 		return vm, nil
 	}
 	res, err := c.Wake(ctx, vm.ID)
 	if err != nil {
 		if api.IsCode(err, "auto_wake_off") {
-			return nil, fmt.Errorf("%s is %s, and auto-wake is off for it. \"bruny resume %s\" starts it", name, terminalText(api.StateWord(vm.Status)), name)
+			return nil, fmt.Errorf("%s is %s, and auto-wake is off for it. \"bruny resume %s\" starts it", name, termtext.Escape(api.StateWord(vm.Status)), name)
 		}
 		return nil, err
 	}
@@ -67,7 +68,7 @@ func connErr(vm *api.VM, err error) error {
 	if errors.As(err, &ae) {
 		switch ae.Code {
 		case "not_running":
-			name := terminalText(vm.Name)
+			name := termtext.Escape(vm.Name)
 			return fmt.Errorf("%s is not running. \"bruny resume %s\" starts it", name, name)
 		case "api_key_required":
 			return errors.New("connecting to a machine needs an API key, not a browser session. Run \"bruny login\"")
@@ -189,9 +190,8 @@ func cmdSSH(ctx context.Context, e *env, args []string) error {
 	noWake := fs.Bool("no-wake", false, "fail instead of waking a paused machine")
 	stdio := fs.Bool("stdio", false, "relay the machine's SSH port on stdin/stdout (OpenSSH ProxyCommand)")
 	port := fs.String("port", strconv.Itoa(wsproto.DefaultTCPPort), "port for --stdio")
-	// With --stdio, bruny is ssh's ProxyCommand: every failure goes to
-	// stderr (ssh shows it) and exits 255, and stdout carries only the
-	// tunnel.
+	// With --stdio, bruny is ssh's ProxyCommand: stdout carries only
+	// tunnel bytes and connection failures exit 255.
 	proxyMode := false
 	for _, a := range args {
 		if a == "--" {
@@ -217,9 +217,17 @@ func cmdSSH(ctx context.Context, e *env, args []string) error {
 		}
 		p, perr := strconv.Atoi(strings.TrimSpace(*port))
 		if perr != nil || p < 1 || p > 65535 {
-			return &codeError{ExitProxy, fmt.Errorf("--port %q is not a port number (1-65535)", *port)}
+			err := fmt.Errorf("--port %q is not a port number (1-65535)", *port)
+			if perr != nil && !errors.Is(perr, strconv.ErrRange) {
+				return &codeError{ExitProxy, err}
+			}
+			return err
 		}
-		if err := e.sshStdio(ctx, ref, p, *noWake); err != nil {
+		if p != wsproto.DefaultTCPPort {
+			e.errf("bruny: Only port %d can be tunnelled.\n", wsproto.DefaultTCPPort)
+			return &silentExit{ExitError}
+		}
+		if err := e.sshStdio(ctx, ref, *noWake); err != nil {
 			return &codeError{ExitProxy, err}
 		}
 		return nil
@@ -269,7 +277,7 @@ func (e *env) interactive(ctx context.Context, vm *api.VM, endpoint string) (err
 	if e.io.OpenTerminal == nil {
 		return errors.New("an interactive session needs a terminal")
 	}
-	name := terminalText(vm.Name)
+	name := termtext.Escape(vm.Name)
 	t, err := e.io.OpenTerminal(map[string]string{wsproto.Shell: "ssh ", wsproto.Attach: "attach "}[endpoint] + name)
 	if err != nil {
 		return err
@@ -285,12 +293,17 @@ func (e *env) interactive(ctx context.Context, vm *api.VM, endpoint string) (err
 
 	opts := wsproto.TermOptions{
 		Endpoint: endpoint,
-		Escape:   !t.Dumb(),
 		Started:  func() { console.TestHook("raw") },
 	}
 	if endpoint == wsproto.Attach {
+		opts.Escape = !t.Dumb()
 		opts.Note = func(n wsproto.SessionNote) {
-			_, _ = io.WriteString(t, e.style("2", sessionNote(name, n, time.Now()))+"\r\n")
+			line := sessionNote(name, n, time.Now())
+			if e.io.StderrIsTerminal != nil && e.io.StderrIsTerminal() {
+				e.errf("%s\r\n", e.style("2", line))
+				return
+			}
+			e.errf("%s\n", line)
 		}
 	}
 	res, err := e.dialer().Terminal(ctx, vm.ID, t, opts)

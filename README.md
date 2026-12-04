@@ -56,7 +56,7 @@ bruny exec dev -- uname -a
 bruny ssh dev
 ```
 
-Type `exit` to close the shell. For a terminal session you can return to, run `bruny attach dev`. At the start of a line, type `~.` to detach, then run `bruny attach dev` again to resume.
+Type `exit` to close the SSH shell. For a terminal session you can return to, run `bruny attach dev`. Attach prints session status on stderr. Type `~.` at the start of a line to detach, then run `bruny attach dev` again to resume.
 
 ## Command reference
 
@@ -64,14 +64,14 @@ Run `bruny --help` for the command list and `bruny COMMAND -h` for options. For 
 
 | Task | Commands |
 | --- | --- |
-| Sign in and inspect the account | `login`, `logout`, `whoami [--json]` |
+| Sign in and inspect the account | `login`, `logout`, `whoami [--json]`. The text format is `<email> (<account>) on <url>`. |
 | Manage machines | `list` (`ls`), `create [NAME]`, `pause NAME` (`stop`), `resume NAME` (`start`), `set NAME`, `delete NAME` (`rm`) |
-| Connect and run commands | `ssh NAME`, `ssh NAME --stdio [--port 22]`, `ssh-config [NAME...]`, `attach NAME`, `exec [--no-wake] NAME [--] COMMAND [ARGUMENTS...]` |
+| Connect and run commands | `ssh NAME`, `ssh NAME --stdio [--port 22]`, `ssh-config [NAME...]`, `attach NAME [--no-wake]`, `exec [--no-wake] NAME [--] COMMAND [ARGUMENTS...]` |
 | Sync files | `push NAME PATH [TO]`, `pull NAME PATH [TO]`. Both accept repeatable `--exclude`, `--dry-run` (`-n`), `--delete`, and `--no-wake`. |
-| Manage port links | `host MACHINE PORT` creates or shows the link. Use `host list [MACHINE]` (`ls`), or `host public`, `protect`, `rename`, and `rm`. |
-| Manage snapshots | `snapshot` (`snapshots`) with `create`, `list` (`ls`), `show`, `rename`, `share`, `unshare`, or `delete` (`rm`). |
-| Copy or restore machines | `fork MACHINE` or `fork SNAPSHOT`, `create NAME --from SNAPSHOT`, `restore MACHINE [SNAPSHOT]`. Restore requests an undo snapshot by default. |
-| Inspect or update the CLI | `version`, `update [--check] [--force]`, `help [COMMAND]` |
+| Manage port links | `host MACHINE PORT` creates or shows a link. Use `host list [MACHINE]` (`ls`), `host public MACHINE PORT [--json]`, `host protect MACHINE PORT [--json]`, `host rename`, or `host rm`. |
+| Manage snapshots | `snapshot list [--machine MACHINE]` (`snapshot ls`, `snapshots`), `snapshot share SNAPSHOT [--yes\|-y]`, and `snapshot create`, `show`, `rename`, `unshare`, or `delete` (`rm`). |
+| Copy or restore machines | `fork MACHINE`, `fork SNAPSHOT`, and `create NAME --from SNAPSHOT` accept `--no-agent-logins`. `restore MACHINE [SNAPSHOT]` requests an undo snapshot by default. |
+| Inspect or update the CLI | `version`, `update [--check] [--force]`, `help [COMMAND]`. With no arguments, `bruny` prints usage to stderr and exits 2. |
 
 See [Bruny documentation](https://docs.bruny.dev/) and the [Bruny WebSocket API](https://docs.bruny.dev/websockets) for service behavior and protocol details.
 
@@ -117,6 +117,8 @@ bruny exec dev -- cat < fixture.bin > copy.bin
 
 Run `bruny ssh` and `bruny attach` in Windows Terminal, the Windows Console Host, or the VS Code integrated terminal with a Windows shell. Bruny uses the existing console for UTF-8 terminal I/O, resize events, and keystrokes. Ctrl+C in an interactive session goes to the remote terminal.
 
+`ssh` forwards `~.` as keystrokes. On Windows, `attach` wakes a paused machine by default. Pass `--no-wake` to fail when the machine is paused.
+
 For Git Bash in mintty, use `winpty bruny ssh dev` or `winpty bruny attach dev` if `winpty` is installed, or open a Windows console. Noninteractive commands such as `exec`, `push`, and `pull` can run without a Windows console. Ordinary redirected interactive input uses an 80x24 terminal and detaches at EOF.
 
 Bruny restores console settings on normal exit and when it can handle a shutdown event. A forced kill such as `taskkill /F` skips process cleanup. If the console stops echoing or renders incorrectly, close the affected tab or window and open a new one.
@@ -124,6 +126,8 @@ Bruny restores console settings on normal exit and when it can handle a shutdown
 ### OpenSSH and VS Code Remote - SSH
 
 `bruny ssh dev` opens a Bruny shell. For `ssh.exe`, `scp.exe`, port forwarding, or VS Code, generate an OpenSSH configuration using `bruny ssh-config`. The command installs a public key on the selected running machine, records its host keys, and adds an `Include` to `%USERPROFILE%\.ssh\config`. If the machine is paused, first use of the SSH alias wakes it and installs the key. Bruny keeps the generated configuration, private key, and known-hosts file under `%USERPROFILE%\.bruny`.
+
+The generated Host blocks set `ServerAliveInterval 30`. A newly inserted `Include` is followed by a blank line. `ssh --stdio` exits 1 if the numeric port is other than 22. Nonnumeric ports and proxy failures exit 255.
 
 ```powershell
 bruny ssh-config dev
@@ -153,6 +157,8 @@ bruny pull dev '~/project/' .\download --exclude cache
 ```
 
 Use `--dry-run` to review the plan before using `--delete`. Delete removes destination-only entries within the copied tree. Excludes protect matching entries on both sides and match without regard to case on Windows. Large transfers reserve the `.bruny-part` suffix for staging. Rerun the same command to resume an interrupted transfer.
+
+The default threshold for large files is 95 MiB. Large files transfer in chunks of up to 95 MiB. Live progress appears on stderr when it is a terminal, or on stdout when stdout is the only terminal. The final summary goes to stdout, for example `Pushed 1 file (67.1 MB) to dev:~/project in 400ms.` Dry runs print plan lines such as `copy   with space.txt` and `delete stale.txt`, followed by a summary. Directory paths end in `/`.
 
 - **Line endings.** Sync copies bytes as stored on disk. Git's `core.autocrlf` can change bytes when it checks out files. For scripts that need LF on Linux, set `*.sh text eol=lf` in `.gitattributes` and verify the checkout before pushing. [Git attributes](https://git-scm.com/docs/gitattributes)
 - **Names and case.** A pull fails during planning on names Windows cannot represent, such as `CON.txt`, `a:b`, and names ending in a dot or space. It also rejects collisions such as `Readme` and `README` in a case-insensitive destination directory. Rename the entries on the machine or exclude the conflicting paths and rerun.

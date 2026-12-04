@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
+	"github.com/kyzer1023/bruny-windows-cli/internal/termtext"
 )
 
 type snapshotCommand struct {
@@ -27,7 +28,7 @@ var snapshotCommands = map[string]snapshotCommand{
 	"list": {
 		command: command{
 			name: "snapshot list", summary: "list snapshots",
-			usage: "snapshot list [--org|--all] [--json]", aliases: []string{"snapshot ls", "snapshots"},
+			usage: "snapshot list [--org|--all] [--machine MACHINE] [--json]", aliases: []string{"snapshot ls", "snapshots"},
 		},
 		handle: cmdSnapshotList,
 	},
@@ -48,7 +49,7 @@ var snapshotCommands = map[string]snapshotCommand{
 	"share": {
 		command: command{
 			name: "snapshot share", summary: "share a snapshot with the organization",
-			usage: "snapshot share SNAPSHOT",
+			usage: "snapshot share SNAPSHOT [--yes|-y]",
 		},
 		handle: cmdSnapshotPatch,
 	},
@@ -103,6 +104,7 @@ func cmdSnapshotList(ctx context.Context, e *env, cmd *command, args []string) e
 	fs := newFlags(cmd.name)
 	org := fs.Bool("org", false, "list snapshots shared with the organization")
 	all := fs.Bool("all", false, "list all accessible snapshots")
+	machine := fs.String("machine", "", "list only snapshots taken from this machine")
 	asJSON := fs.Bool("json", false, "print JSON")
 	pos, err := parseCommand(e, cmd, fs, args)
 	if err != nil {
@@ -125,7 +127,15 @@ func cmdSnapshotList(ctx context.Context, e *env, cmd *command, args []string) e
 	if err != nil {
 		return err
 	}
-	snapshots, err := c.ListSnapshots(ctx, scope)
+	var vmID string
+	if *machine != "" {
+		vm, err := resolve(ctx, c, *machine)
+		if err != nil {
+			return err
+		}
+		vmID = vm.ID
+	}
+	snapshots, err := c.ListSnapshots(ctx, scope, vmID)
 	if err != nil {
 		return err
 	}
@@ -142,7 +152,7 @@ func cmdSnapshotList(ctx context.Context, e *env, cmd *command, args []string) e
 	tw := tabwriter.NewWriter(e.io.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, e.style("1", "NAME")+"\t"+e.style("1", "STATUS")+"\t"+e.style("1", "START")+"\t"+e.style("1", "MACHINE")+"\t"+e.style("1", "ID"))
 	for _, snap := range snapshots {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", terminalText(snap.Name), terminalText(snap.Status), snapshotStart(snap), terminalText(snap.SourceVMName), terminalText(snap.ID))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", termtext.Escape(snap.Name), termtext.Escape(snap.Status), snapshotStart(snap), termtext.Escape(snap.SourceVMName), termtext.Escape(snap.ID))
 	}
 	return tw.Flush()
 }
@@ -181,15 +191,15 @@ func cmdSnapshotShow(ctx context.Context, e *env, cmd *command, args []string) e
 		return e.printJSON(snap)
 	}
 	e.outf("Name: %s\nID: %s\nMachine: %s\nStatus: %s\nStart: %s\nVisibility: %s\n",
-		terminalText(snap.Name), terminalText(snap.ID), terminalText(snap.SourceVMName), terminalText(snap.Status), snapshotStart(snap), terminalText(snap.Visibility))
+		termtext.Escape(snap.Name), termtext.Escape(snap.ID), termtext.Escape(snap.SourceVMName), termtext.Escape(snap.Status), snapshotStart(snap), termtext.Escape(snap.Visibility))
 	if !snap.CreatedAt.IsZero() {
 		e.outf("Created: %s\n", snap.CreatedAt.Local().Format("2006-01-02 15:04"))
 	}
 	if snap.Description != "" {
-		e.outf("Description: %s\n", terminalText(snap.Description))
+		e.outf("Description: %s\n", termtext.Escape(snap.Description))
 	}
 	if snap.Error != "" {
-		e.outf("Error: %s\n", terminalText(snap.Error))
+		e.outf("Error: %s\n", termtext.Escape(snap.Error))
 	}
 	return nil
 }
@@ -231,7 +241,7 @@ func cmdSnapshotCreate(ctx context.Context, e *env, cmd *command, args []string)
 	}
 	req := api.CreateSnapshotRequest{
 		Name: strings.TrimSpace(*name), Description: strings.TrimSpace(*desc),
-		Visibility: api.SnapshotPrivate, Pause: *pause,
+		Pause: *pause,
 	}
 	if *share {
 		req.Visibility = api.SnapshotOrganization
@@ -252,7 +262,7 @@ func cmdSnapshotCreate(ctx context.Context, e *env, cmd *command, args []string)
 	}
 	if snap.Status == "failed" {
 		if snap.Error != "" {
-			return fmt.Errorf("snapshot %q failed: %s", snap.Name, terminalText(snap.Error))
+			return fmt.Errorf("snapshot %q failed: %s", snap.Name, termtext.Escape(snap.Error))
 		}
 		return fmt.Errorf("snapshot %q failed", snap.Name)
 	}
@@ -263,10 +273,10 @@ func cmdSnapshotCreate(ctx context.Context, e *env, cmd *command, args []string)
 		return e.printJSON(snap)
 	}
 	if snap.Status == "creating" {
-		e.outf("Creating snapshot %s. \"bruny snapshots\" shows progress.\n", terminalText(snap.Name))
+		e.outf("Creating snapshot %s. \"bruny snapshots\" shows progress.\n", termtext.Escape(snap.Name))
 		return nil
 	}
-	e.outf("Snapshot %s is ready.\n", terminalText(snap.Name))
+	e.outf("Snapshot %s is ready.\n", termtext.Escape(snap.Name))
 	return nil
 }
 
@@ -274,7 +284,7 @@ func waitForCreatedSnapshot(ctx context.Context, e *env, c *api.Client, snap api
 	if op == nil && snap.Status != "creating" {
 		return snap, nil
 	}
-	sp := newSpinner(e, "Creating snapshot "+terminalText(snap.Name))
+	sp := newSpinner(e, "Creating snapshot "+termtext.Escape(snap.Name))
 	defer sp.stop()
 	w := e.waiter(nil)
 	if w.Timeout == 0 {
@@ -322,7 +332,14 @@ func pollCreatedSnapshot(ctx context.Context, c *api.Client, id string, interval
 }
 
 func cmdSnapshotPatch(ctx context.Context, e *env, cmd *command, args []string) error {
-	pos, err := parseCommand(e, cmd, newFlags(cmd.name), args)
+	fs := newFlags(cmd.name)
+	share := cmd.name == "snapshot share"
+	var yes bool
+	if share {
+		fs.BoolVar(&yes, "yes", false, "share without asking")
+		fs.BoolVar(&yes, "y", false, "same as --yes")
+	}
+	pos, err := parseCommand(e, cmd, fs, args)
 	if err != nil {
 		return err
 	}
@@ -340,7 +357,7 @@ func cmdSnapshotPatch(ctx context.Context, e *env, cmd *command, args []string) 
 			return err
 		}
 		visibility := api.SnapshotPrivate
-		if cmd.name == "snapshot share" {
+		if share {
 			visibility = api.SnapshotOrganization
 		}
 		fields["visibility"] = visibility
@@ -353,16 +370,30 @@ func cmdSnapshotPatch(ctx context.Context, e *env, cmd *command, args []string) 
 	if err != nil {
 		return err
 	}
+	if share && !yes {
+		snapshotName := termtext.Escape(snap.Name)
+		if !e.io.StdinIsTerminal() {
+			return fmt.Errorf("sharing %s lets everyone in the organization fork it, with everything that was on the machine and in its memory; add --yes to confirm", snapshotName)
+		}
+		prompt := fmt.Sprintf("Share the snapshot %s?\nEveryone in the organization will be able to fork it. A fork contains\neverything that was on the machine and in its memory: files, logged-in\nbrowser sessions, SSH keys and tokens.\nShare it? [y/N] ", snapshotName)
+		answer, err := readConfirmation(ctx, e, prompt)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || (!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes")) {
+			return errors.New("not shared")
+		}
+	}
 	if _, err := c.PatchSnapshot(ctx, snap.ID, fields); err != nil {
 		return err
 	}
 	switch cmd.name {
 	case "snapshot rename":
-		e.outf("Renamed snapshot %s to %s.\n", terminalText(snap.Name), terminalText(name))
+		e.outf("Renamed snapshot %s to %s.\n", termtext.Escape(snap.Name), termtext.Escape(name))
 	case "snapshot share":
-		e.outf("Shared snapshot %s with the organization.\n", terminalText(snap.Name))
+		e.outf("%s is shared: everyone in the organization can fork it.\n", termtext.Escape(snap.Name))
 	case "snapshot unshare":
-		e.outf("Snapshot %s is private.\n", terminalText(snap.Name))
+		e.outf("Snapshot %s is private.\n", termtext.Escape(snap.Name))
 	}
 	return nil
 }
@@ -400,6 +431,6 @@ func cmdSnapshotDelete(ctx context.Context, e *env, cmd *command, args []string)
 	if err := c.DeleteSnapshot(ctx, snap.ID); err != nil {
 		return err
 	}
-	e.outf("Deleted snapshot %s.\n", terminalText(snap.Name))
+	e.outf("Deleted snapshot %s.\n", termtext.Escape(snap.Name))
 	return nil
 }

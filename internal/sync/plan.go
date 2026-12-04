@@ -11,6 +11,7 @@ import (
 
 type plan struct {
 	before, copy, after, restore []Entry
+	matched                      int
 }
 
 // localKeys folds each component according to its parent directory. A missing
@@ -128,6 +129,7 @@ func makePlan(src, dst *Listing, m *matcher, key func(string) string, tick time.
 			e.Mode = d.Mode
 		}
 		if exists && sameEntry(e, d, tick) {
+			p.matched++
 			continue
 		}
 		p.copy = append(p.copy, e)

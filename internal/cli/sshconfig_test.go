@@ -95,7 +95,7 @@ func TestSSHConfigAllMachines(t *testing.T) {
 	if !strings.Contains(cfg, `ProxyCommand "C:/Program Files/bruny/bruny.exe" ssh --stdio %n`) {
 		t.Fatalf("ProxyCommand:\n%s", cfg)
 	}
-	if got := h.read(".ssh", "config"); got != inc+"\n" {
+	if got := h.read(".ssh", "config"); got != inc+"\n\n" {
 		t.Fatalf("~/.ssh/config %q", got)
 	}
 	kh := h.knownHosts()
@@ -112,7 +112,7 @@ func TestSSHConfigAllMachines(t *testing.T) {
 	if strings.Contains(r.stdout, "Made a new SSH key") || strings.Contains(r.stdout, "Added") {
 		t.Fatalf("second run changed things:\n%s", r.stdout)
 	}
-	if got := h.read(".ssh", "config"); got != inc+"\n" {
+	if got := h.read(".ssh", "config"); got != inc+"\n\n" {
 		t.Fatalf("~/.ssh/config changed: %q", got)
 	}
 
@@ -248,12 +248,9 @@ func TestSSHStdioFailuresExit255(t *testing.T) {
 		msg  string
 	}{
 		{[]string{"ssh", "nope", "--stdio"}, "nope"},
-		{[]string{"ssh", "box", "--stdio", "--port", "0"}, "not a port number"},
-		{[]string{"ssh", "box", "--stdio", "--port", "65536"}, "not a port number"},
 		{[]string{"ssh", "box", "--stdio", "--port", "ssh"}, "not a port number"},
 		{[]string{"ssh", "--stdio"}, "name the machine"},
 		{[]string{"ssh", "box", "--stdio", "--bogus"}, "unknown option"},
-		{[]string{"ssh", "box", "--stdio", "--port", "2222"}, "Only port 22"},
 	} {
 		r := h.run(c.args...)
 		r.want(t, 255, c.msg)
@@ -270,6 +267,24 @@ func TestSSHStdioFailuresExit255(t *testing.T) {
 	h.run("ssh", "box", "--stdio").want(t, 255, "auto-wake is off")
 	// --port without --stdio is a usage error.
 	h.run("ssh", "box", "--port", "22").want(t, 2, "--port only applies with --stdio")
+}
+
+func TestSSHStdioRejectsUnsupportedPort(t *testing.T) {
+	h := newHarness(t)
+	for _, c := range []struct{ port, message string }{
+		{"2222", "bruny: Only port 22 can be tunnelled.\n"},
+		{"0", "bruny: --port \"0\" is not a port number (1-65535)\n"},
+		{"65536", "bruny: --port \"65536\" is not a port number (1-65535)\n"},
+	} {
+		r := h.run("ssh", "box", "--stdio", "--port", c.port)
+		r.want(t, 1)
+		if r.stdout != "" || r.stderr != c.message {
+			t.Fatalf("--port %s: stdout %q, stderr %q", c.port, r.stdout, r.stderr)
+		}
+	}
+	if reqs := h.fb.Requests(); len(reqs) != 0 {
+		t.Fatalf("invalid ports sent %d requests", len(reqs))
+	}
 }
 
 // Right after a wake, sshd may not be listening yet: 409 port_closed is

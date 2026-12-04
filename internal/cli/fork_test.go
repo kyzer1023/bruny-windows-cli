@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -109,7 +110,7 @@ func TestForkCountAndNoWaitJSON(t *testing.T) {
 					fmt.Fprint(w, `{"items":[{"id":"source-id","name":"box"}]}`)
 				case "POST /v1/vms/source-id/fork":
 					var req api.ForkRequest
-					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Count != count || req.Name != "copy" {
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.AgentLogins || req.Count != count || req.Name != "copy" {
 						t.Errorf("request body = %+v, decode error = %v", req, err)
 					}
 					if r.Header.Get("Idempotency-Key") == "" {
@@ -153,6 +154,24 @@ func TestForkCountAndNoWaitJSON(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestForkSnapshotAgentLogins(t *testing.T) {
+	h := newHarness(t)
+	h.signIn()
+	vmID := h.fb.AddVM("source", "default-4g")
+	snapID := h.fb.AddOrgSnapshot("backup", vmID)
+	path := "/v1/snapshots/" + snapID + "/fork"
+	h.run("fork", "backup", "--snapshot", "--name", "copy", "--no-wait").want(t, ExitOK)
+	want := map[string]any{"agent_logins": true, "count": float64(1), "name": "copy"}
+	if got := lastBody(t, h.fb, http.MethodPost, path); !maps.Equal(got, want) {
+		t.Fatalf("snapshot fork body = %v, want %v", got, want)
+	}
+	h.run("fork", "backup", "--snapshot", "--no-agent-logins", "--no-wait").want(t, ExitOK)
+	want = map[string]any{"agent_logins": false, "count": float64(1)}
+	if got := lastBody(t, h.fb, http.MethodPost, path); !maps.Equal(got, want) {
+		t.Fatalf("unnamed snapshot fork body = %v, want %v", got, want)
 	}
 }
 

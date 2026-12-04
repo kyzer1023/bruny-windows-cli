@@ -15,14 +15,6 @@ import (
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
 )
 
-func TestTerminalText(t *testing.T) {
-	const input = "Café\\backup \"v2\"\n\r\t\x00\x1b[2J\x7f\u0085\u009b2J\u2028\u202e\xff"
-	const want = `Café\backup "v2"\n\r\t\x00\x1b[2J\x7f\u0085\u009b2J\u2028\u202e\xff`
-	if got := terminalText(input); got != want {
-		t.Fatalf("terminal text = %q, want %q", got, want)
-	}
-}
-
 func TestTerminalErrorFormatting(t *testing.T) {
 	remote := &api.Error{Message: "regions\n\x1b[2J unavailable"}
 	local := errors.New("try again\nsee bruny help")
@@ -155,7 +147,7 @@ func TestTerminalMetadata(t *testing.T) {
 	})
 
 	t.Run("API error", func(t *testing.T) {
-		res := run(false, "snapshot", "share", snapshot.ID)
+		res := run(false, "snapshot", "share", snapshot.ID, "--yes")
 		res.want(t, ExitError)
 		if res.stderr != "bruny: "+descriptionDisplay+"\n" {
 			t.Fatalf("API diagnostic = %q", res.stderr)

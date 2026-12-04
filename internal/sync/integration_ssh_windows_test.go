@@ -242,7 +242,7 @@ func testT3dResume(t *testing.T, h *syncHarness, root string) {
 	writeLargeSyncFixture(t, src, chunk, size)
 	wantHash := fileHash(t, src)
 	remote := root + "/large/"
-	opts := filesync.Options{ChunkSize: chunk}
+	opts := filesync.Options{BigThreshold: chunk, ChunkSize: chunk}
 	h.remoteScript(`set -e
 mkdir large
 printf 'previous version' > large/blob.bin

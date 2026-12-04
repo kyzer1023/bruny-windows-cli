@@ -224,7 +224,7 @@ func pullSymlinkBuffer(target []uint16) ([]byte, error) {
 	return data, nil
 }
 
-func setPullSymlink(h windows.Handle, data []byte) error {
+var setPullSymlink = func(h windows.Handle, data []byte) error {
 	set := func() error {
 		var returned uint32
 		return windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &data[0], uint32(len(data)), nil, 0, &returned, nil)

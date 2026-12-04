@@ -10,12 +10,13 @@ import (
 	"text/tabwriter"
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
+	"github.com/kyzer1023/bruny-windows-cli/internal/termtext"
 )
 
 const (
 	hostListUsage    = "host list [MACHINE] [--json]"
-	hostPublicUsage  = "host public MACHINE PORT"
-	hostProtectUsage = "host protect MACHINE PORT"
+	hostPublicUsage  = "host public MACHINE PORT [--json]"
+	hostProtectUsage = "host protect MACHINE PORT [--json]"
 	hostRenameUsage  = "host rename MACHINE PORT NAME [--json]"
 	hostRemoveUsage  = "host rm MACHINE PORT"
 	hostUsage        = "host MACHINE PORT [--json]\n" +
@@ -51,7 +52,7 @@ func cmdHost(ctx context.Context, e *env, args []string) error {
 	}
 	fs := newFlags(subcmd.name)
 	var asJSON bool
-	if action == "create" || action == "list" || action == "rename" {
+	if action != "rm" {
 		fs.BoolVar(&asJSON, "json", false, "print JSON")
 	}
 	pos, err := parseCommand(e, subcmd, fs, args)
@@ -109,7 +110,7 @@ func cmdHost(ctx context.Context, e *env, args []string) error {
 			if err := client.DeleteLink(ctx, link.ID); err != nil {
 				return err
 			}
-			e.outf("Removed the link for port %d on %s.\n", port, terminalText(vm.Name))
+			e.outf("Removed the link for port %d on %s.\n", port, termtext.Escape(vm.Name))
 			return nil
 		}
 		fields := api.PatchLinkRequest{Name: name}
@@ -137,7 +138,7 @@ func cmdHost(ctx context.Context, e *env, args []string) error {
 	if asJSON {
 		return e.printJSON(link)
 	}
-	e.outf("%s\n", terminalText(link.URL))
+	e.outf("%s\n", termtext.Escape(link.URL))
 	return nil
 }
 
@@ -198,7 +199,7 @@ func listHostLinks(ctx context.Context, e *env, pos []string, asJSON bool) error
 		if link.IsPublic() {
 			visibility = "public"
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%s\n", terminalText(link.VMName), link.Port, visibility, link.Visits, terminalText(link.URL))
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%s\n", termtext.Escape(link.VMName), link.Port, visibility, link.Visits, termtext.Escape(link.URL))
 	}
 	return tw.Flush()
 }

@@ -103,13 +103,13 @@ func (s *Server) AddOrgSnapshot(name, vmID string) string {
 func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	scope := q.Get("scope")
-	if scope == "" {
+	if !q.Has("scope") {
 		scope = "mine"
 	}
 	switch scope {
-	case "mine", "org", "organization", "all":
+	case "mine", "organization", "all":
 	default:
-		writeErr(w, 400, "invalid_scope", "Choose a snapshot scope of mine, org or all.")
+		writeErr(w, 400, "invalid_scope", "Choose a snapshot scope of mine, organization or all.")
 		return
 	}
 	s.mu.Lock()
@@ -128,7 +128,7 @@ func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request) {
 			if !snap.owned() {
 				continue
 			}
-		case "org", "organization":
+		case "organization":
 			if snap.owned() || !shared {
 				continue
 			}

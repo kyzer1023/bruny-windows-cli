@@ -90,20 +90,24 @@ func terminal(exe, command, name string, probe func(*testpty.PTY) error) error {
 	if err := probe(pty); err != nil {
 		return err
 	}
-	if err := pty.Write("~."); err != nil {
+	keys := "exit\r"
+	if command == "attach" {
+		keys = "~."
+	}
+	if err := pty.Write(keys); err != nil {
 		return err
 	}
 	exit, err := process.Wait(timeout)
 	if err != nil {
-		return fmt.Errorf("wait for detach: %w", err)
+		return fmt.Errorf("wait for %s to exit: %w", command, err)
 	}
 	if exit != 0 {
-		return fmt.Errorf("detach exited %d: %q", exit, pty.Text())
+		return fmt.Errorf("%s exited %d: %q", command, exit, pty.Text())
 	}
 	if command == "attach" {
 		return expect(pty, "Left "+name+"'s session running.")
 	}
-	return expect(pty, "Connection to "+name+" closed.")
+	return nil
 }
 
 func expect(pty *testpty.PTY, text string) error {

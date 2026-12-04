@@ -17,6 +17,12 @@ func cmdPull(ctx context.Context, e *env, args []string) error {
 func cmdSync(ctx context.Context, e *env, cmd string, args []string) error {
 	fs := newFlags(cmd)
 	opts := sync.Options{Out: e.io.Stdout, Warn: e.io.Stderr}
+	switch {
+	case e.io.StderrIsTerminal != nil && e.io.StderrIsTerminal():
+		opts.Progress = e.io.Stderr
+	case e.io.StdoutIsTerminal != nil && e.io.StdoutIsTerminal():
+		opts.Progress = e.io.Stdout
+	}
 	fs.Func("exclude", "skip paths matching PATTERN (repeatable)", func(pattern string) error {
 		opts.Exclude = append(opts.Exclude, pattern)
 		return nil
@@ -50,5 +56,6 @@ func cmdSync(ctx context.Context, e *env, cmd string, args []string) error {
 	if err != nil {
 		return err
 	}
+	opts.Machine = pos[0]
 	return connErr(vm, sync.Run(ctx, e.dialer(), vm.ID, cmd == "push", pos[1], destination, opts))
 }

@@ -289,36 +289,30 @@ func TestConPTYShell(t *testing.T) {
 		t.Fatalf("resizes %q", resizes(s))
 	}
 
-	// "~~" at line start sends one '~'.
+	// SSH forwards tilde sequences as typed at the start of a line.
 	r.write("\r~~x")
-	r.waitKeys(s, []byte("\r~x"))
+	r.waitKeys(s, []byte("\r~~x"))
+	r.write("\r~.")
+	r.waitKeys(s, []byte("\r~."))
 
 	// No local echo: nothing we typed appears on the screen.
-	for _, typed := range []string{"zq", "~x"} {
+	for _, typed := range []string{"zq", "~~x", "~."} {
 		if r.pty.Contains(typed) {
 			t.Fatalf("typed %q was echoed locally", typed)
 		}
 	}
 
-	// "~." detaches.
-	r.write("\r~.")
+	r.write("\rexit\r")
 	if code := r.wait(pr, 10*time.Second); code != 0 {
 		t.Fatalf("exit %d", code)
-	}
-	if !r.pty.WaitFor("Connection to box closed.", 5*time.Second) {
-		t.Fatal("no detach message")
-	}
-	if c, _ := s.ClientClose(); c != 1000 {
-		t.Fatalf("client close %d", c)
-	}
-	if bytes.Contains(keys(s), []byte("~.")) {
-		t.Fatal("the escape was sent to the machine")
 	}
 }
 
 func TestConPTYAttach(t *testing.T) {
 	r := newRig(t, 100, 30)
-	r.fb.WS.ShellGreeting = []byte("attach-greeting\r\n")
+	// The fake replays keystrokes ending in CR. Start the greeting on a new
+	// line so it cannot overwrite the replay before ConPTY renders that row.
+	r.fb.WS.ShellGreeting = []byte("\r\nattach-greeting\r\n")
 
 	pr := r.start(0, r.env(), "attach", "box")
 	s := r.session(1, 1)
@@ -331,18 +325,47 @@ func TestConPTYAttach(t *testing.T) {
 	if code := r.wait(pr, 10*time.Second); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
+	waitClose(t, s)
+	if got := string(keys(s)); got != "echo hi\r" {
+		t.Fatalf("attach input %q", got)
+	}
 	if !r.pty.WaitFor(`Left box's session running. "bruny attach box" or the dashboard picks it up.`, 5*time.Second) {
 		t.Fatal("no detach message")
 	}
 
-	pr = r.start(0, r.env(), "attach", "box")
-	r.session(2, 1)
-	if !r.pty.WaitFor("Resumed the session on box, started 1h30m ago.", 10*time.Second) {
-		t.Fatal("no resumed banner")
+	// Keep the console for keystrokes and remote output while capturing stderr.
+	stderrPath := filepath.Join(r.home, "attach-stderr.txt")
+	scriptPath := filepath.Join(r.home, "attach.cmd")
+	script := `@"%TEST_BRUNY_EXE%" attach box 2>"%TEST_ATTACH_STDERR%"` + "\r\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	systemDir, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err = r.pty.Start([]string{filepath.Join(systemDir, "cmd.exe"), "/d", "/c", scriptPath},
+		r.env("TEST_BRUNY_EXE="+r.bruny, "TEST_ATTACH_STDERR="+stderrPath), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.procs = append(r.procs, pr)
+	s = r.session(2, 1)
+	if !r.pty.WaitFor("echo hi", 10*time.Second) {
+		t.Fatal("resumed scrollback missing")
 	}
 	r.write("~.")
 	if code := r.wait(pr, 10*time.Second); code != 0 {
 		t.Fatalf("exit %d", code)
+	}
+	waitClose(t, s)
+	stderr, err := os.ReadFile(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const banner = "Resumed the session on box, started 1h30m ago."
+	if !strings.HasPrefix(string(stderr), banner+"\n") || r.pty.Contains(banner) {
+		t.Fatalf("resumed banner should appear only on stderr, got %q", stderr)
 	}
 	// The OSC 5379 header never reaches the terminal.
 	if raw := r.pty.Raw(); strings.Contains(raw, "5379") || strings.Contains(raw, "bruny-session") {
@@ -431,7 +454,7 @@ func TestConPTYRestore(t *testing.T) {
 				if uint32(during["out"].(float64))&windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING == 0 {
 					t.Fatalf("VT processing off during the session: %v", during)
 				}
-				r.write("\r~.")
+				r.write("\rexit\r")
 				if code := r.wait(pr, 10*time.Second); code != 0 {
 					t.Fatalf("exit %d", code)
 				}
@@ -468,7 +491,9 @@ func TestConPTYRestore(t *testing.T) {
 				assertSame(t, before, readModes(t, watchFile))
 				return
 			}
-			waitClose(t, s)
+			if how != "normal" {
+				waitClose(t, s)
+			}
 			assertSame(t, before, r.modes("after"))
 		})
 	}

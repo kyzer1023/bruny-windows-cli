@@ -26,7 +26,7 @@ func TestForkRoutesAndRetryKey(t *testing.T) {
 					t.Errorf("Idempotency-Key = %q, want %q", got, idemKey)
 				}
 				var req api.ForkRequest
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name != "copy" || req.Count != 2 {
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.AgentLogins || req.Name != "copy" || req.Count != 2 {
 					t.Errorf("request body = %+v, decode error = %v", req, err)
 				}
 				if attempts.Add(1) == 1 {
@@ -42,7 +42,7 @@ func TestForkRoutesAndRetryKey(t *testing.T) {
 			if resource == "snapshots" {
 				fork = c.ForkSnapshot
 			}
-			res, err := fork(t.Context(), "source/id", api.ForkRequest{Name: "copy", Count: 2}, idemKey)
+			res, err := fork(t.Context(), "source/id", api.ForkRequest{AgentLogins: true, Count: 2, Name: "copy"}, idemKey)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -8,8 +8,9 @@ import (
 
 // ForkRequest is the body of either fork endpoint.
 type ForkRequest struct {
-	Name  string `json:"name,omitempty"`
-	Count int    `json:"count"`
+	AgentLogins bool   `json:"agent_logins"`
+	Count       int    `json:"count"`
+	Name        string `json:"name,omitempty"`
 }
 
 // ForkResult contains the machines the server could reserve and how many were requested.

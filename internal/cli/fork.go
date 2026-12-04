@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kyzer1023/bruny-windows-cli/internal/api"
+	"github.com/kyzer1023/bruny-windows-cli/internal/termtext"
 )
 
 type forkSource struct {
@@ -27,6 +28,7 @@ func cmdFork(ctx context.Context, e *env, args []string) error {
 	count := fs.Int("count", 1, "number of machines to make, from 1 to 10")
 	machine := fs.Bool("machine", false, "use a machine as the source")
 	snapshot := fs.Bool("snapshot", false, "use a snapshot as the source")
+	noAgentLogins := fs.Bool("no-agent-logins", false, "do not sign in the coding agents with your saved sign-ins")
 	noWait := fs.Bool("no-wait", false, "return once the machines are requested")
 	asJSON := fs.Bool("json", false, "print the new machine as JSON, or an array for multiple machines")
 	pos, err := parse(e, "fork", fs, args)
@@ -58,10 +60,11 @@ func cmdFork(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	return runFork(ctx, e, c, source, api.ForkRequest{Name: *name, Count: *count}, *noWait, *asJSON)
+	req := api.ForkRequest{AgentLogins: !*noAgentLogins, Count: *count, Name: *name}
+	return runFork(ctx, e, c, source, req, *noWait, *asJSON)
 }
 
-func forkFromSnapshot(ctx context.Context, e *env, ref, name string, noWait, asJSON bool) error {
+func forkFromSnapshot(ctx context.Context, e *env, ref string, req api.ForkRequest, noWait, asJSON bool) error {
 	c, err := e.authed()
 	if err != nil {
 		return err
@@ -70,7 +73,7 @@ func forkFromSnapshot(ctx context.Context, e *env, ref, name string, noWait, asJ
 	if err != nil {
 		return err
 	}
-	return runFork(ctx, e, c, source, api.ForkRequest{Name: name, Count: 1}, noWait, asJSON)
+	return runFork(ctx, e, c, source, req, noWait, asJSON)
 }
 
 func resolveForkSource(ctx context.Context, c *api.Client, ref string, machine, snapshot bool) (forkSource, error) {
@@ -128,9 +131,9 @@ func runFork(ctx context.Context, e *env, c *api.Client, source forkSource, req 
 		}
 		name := fmt.Sprintf("fork #%d", i+1)
 		if item.VM != nil && item.VM.Name != "" {
-			name = terminalText(item.VM.Name)
+			name = termtext.Escape(item.VM.Name)
 		}
-		label := fmt.Sprintf("Forking %s as %s", terminalText(source.name), name)
+		label := fmt.Sprintf("Forking %s as %s", termtext.Escape(source.name), name)
 		vm, err := finishFork(ctx, e, c, item, label, noWait)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if _, interrupted := err.(*silentExit); interrupted {
@@ -146,13 +149,13 @@ func runFork(ctx context.Context, e *env, c *api.Client, source forkSource, req 
 			outcome.Error = err.Error()
 			failed = true
 			if !asJSON {
-				e.errf("%s failed: %s\n", name, terminalText(friendly(err)))
+				e.errf("%s failed: %s\n", name, termtext.Escape(friendly(err)))
 			}
 		} else if !asJSON {
 			if noWait {
-				e.outf("Creating %s. \"bruny list\" shows when it is running.\n", terminalText(vm.Name))
+				e.outf("Creating %s. \"bruny list\" shows when it is running.\n", termtext.Escape(vm.Name))
 			} else {
-				e.outf("%s is %s.\n", terminalText(vm.Name), terminalText(vm.DisplayStatus()))
+				e.outf("%s is %s.\n", termtext.Escape(vm.Name), termtext.Escape(vm.DisplayStatus()))
 			}
 		}
 		outcomes = append(outcomes, outcome)

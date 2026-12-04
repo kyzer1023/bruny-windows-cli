@@ -13,7 +13,7 @@ import (
 
 const (
 	SnapshotScopeMine = "mine"
-	SnapshotScopeOrg  = "org"
+	SnapshotScopeOrg  = "organization"
 	SnapshotScopeAll  = "all"
 
 	SnapshotPrivate      = "private"
@@ -52,7 +52,7 @@ type CreateSnapshotRequest struct {
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
 	Visibility  string `json:"visibility,omitempty"`
-	Pause       bool   `json:"pause"`
+	Pause       bool   `json:"pause,omitempty"`
 }
 
 // SnapshotResult holds the new snapshot and its operation, when returned.
@@ -79,17 +79,8 @@ func (r *snapshotResponse) snapshot() *Snapshot {
 }
 
 // ListSnapshots returns all pages of snapshots in the requested scope.
-// An empty scope defaults to mine.
-func (c *Client) ListSnapshots(ctx context.Context, scope string) ([]Snapshot, error) {
-	return c.listSnapshots(ctx, scope, "")
-}
-
-// ListSnapshotsForVM returns all snapshots of a machine accessible to the caller.
-func (c *Client) ListSnapshotsForVM(ctx context.Context, vmID string) ([]Snapshot, error) {
-	return c.listSnapshots(ctx, SnapshotScopeAll, vmID)
-}
-
-func (c *Client) listSnapshots(ctx context.Context, scope, vmID string) ([]Snapshot, error) {
+// An empty scope defaults to mine. An empty vmID lists snapshots of any machine.
+func (c *Client) ListSnapshots(ctx context.Context, scope, vmID string) ([]Snapshot, error) {
 	if scope == "" {
 		scope = SnapshotScopeMine
 	}
@@ -165,7 +156,7 @@ func (c *Client) ResolveSnapshot(ctx context.Context, ref string) (Snapshot, err
 	if ref == "" {
 		return Snapshot{}, &Error{Status: http.StatusNotFound, Code: "not_found", Message: "name the snapshot"}
 	}
-	snapshots, err := c.ListSnapshots(ctx, SnapshotScopeAll)
+	snapshots, err := c.ListSnapshots(ctx, SnapshotScopeAll, "")
 	if err != nil {
 		return Snapshot{}, err
 	}

@@ -73,24 +73,31 @@ func parseSmokeScripts(t *testing.T, shell, version string) {
 			t.Fatal(err)
 		}
 	}
-	// Use each engine's parser directly, without executing the smoke script.
+	// Parse without loading cmdlets into a shell with a cold module cache.
 	const parse = `
 $ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
+if ($PSVersionTable.PSVersion -ge [version]'7.4') { $PSStyle.OutputRendering = 'PlainText' }
 $version = $PSVersionTable.PSVersion.ToString()
 if ($version -notmatch '^VERSION\.') { throw "Unexpected PowerShell version: $version" }
-foreach ($file in Get-ChildItem -LiteralPath . -Filter 'smoke*.ps1' -File) {
+foreach ($path in [IO.Directory]::EnumerateFiles($PWD.ProviderPath, 'smoke*.ps1')) {
+    if ([IO.Path]::GetExtension($path) -ne '.ps1') { continue }
+    $file = [IO.Path]::GetFileName($path)
     $tokens = $null
     $errors = $null
-    [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
-    if ($errors.Count -ne 0) { throw "$($file.Name): $($errors -join [Environment]::NewLine)" }
-    Write-Output "$version parsed $($file.Name)"
+    [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+    if ($errors.Count -ne 0) { throw "${file}: $($errors -join [Environment]::NewLine)" }
+    [Console]::WriteLine("$version parsed $file")
 }`
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
 		strings.Replace(parse, "VERSION", strings.ReplaceAll(version, ".", `\.`), 1))
 	cmd.Env = smokeEnv(t.TempDir())
 	out, err := cmd.CombinedOutput()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		t.Fatalf("parse smoke scripts: %v\n%s", ctxErr, out)
+	}
 	if err != nil {
 		t.Fatalf("parse smoke scripts: %v\n%s", err, out)
 	}
@@ -131,10 +138,12 @@ func runSmoke(t *testing.T, shell, bruny string, scenario smokeScenario) {
 		"-SkipSSH", "-SkipConPTY", "-IncludeSnapshots")
 	cmd.Env = append(smokeEnv(home), "BRUNY_API_KEY="+smokeKey)
 	if scenario == smokeOffline {
-		// Keep the real curl first on PATH and give Get-Command a second match.
-		duplicateCurl := filepath.Join(home, "curl.exe")
-		if err := os.WriteFile(duplicateCurl, nil, 0600); err != nil {
-			t.Fatal(err)
+		// The host and sync checks must run the real curl and Git even when
+		// another executable of the same name appears later on PATH.
+		for _, exe := range []string{"curl.exe", "git.exe"} {
+			if err := os.WriteFile(filepath.Join(home, exe), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		cmd.Env = append(cmd.Env, "PATH="+os.Getenv("PATH")+string(os.PathListSeparator)+home)
 	}

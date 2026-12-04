@@ -19,19 +19,24 @@ type Options struct {
 	Exclude                 []string
 	Delete, DryRun          bool
 	BigThreshold, ChunkSize int64
-	Out, Warn               io.Writer
+	Machine                 string
+	Out, Warn, Progress     io.Writer
 }
 
+const defaultChunkSize = 95 << 20
+
 type session struct {
-	local      string
-	pushSource *pushSource
-	dest       *pullDestination
-	remote     RemotePath
-	source     []Entry
-	opts       Options
-	matcher    *matcher
-	run        func(context.Context, string, io.Reader, io.Writer) error
-	progress   *transferProgress
+	local        string
+	pushSource   *pushSource
+	dest         *pullDestination
+	remote       RemotePath
+	source       []Entry
+	namedFile    string
+	skippedLinks int
+	opts         Options
+	matcher      *matcher
+	run          func(context.Context, string, io.Reader, io.Writer) error
+	progress     *transferProgress
 }
 
 type transferProgress struct {
@@ -58,7 +63,7 @@ func (s *session) advance(entries int, bytes int64) {
 	p.entries += entries
 	p.bytes += bytes
 	if time.Since(p.last) >= time.Second && p.entries < p.totalEntries {
-		fmt.Fprintf(s.opts.Out, "%d of %d entries, %d bytes of %d bytes\n", p.entries, p.totalEntries, p.bytes, p.totalBytes)
+		fmt.Fprintf(s.opts.Progress, "%d of %d entries, %d bytes of %d bytes\n", p.entries, p.totalEntries, p.bytes, p.totalBytes)
 		p.last = time.Now()
 	}
 }
@@ -66,6 +71,7 @@ func (s *session) advance(entries int, bytes int64) {
 // Run copies source into the destination directory. A trailing separator on
 // source copies its children directly into destination.
 func Run(ctx context.Context, dialer *wsproto.Dialer, vmID string, pushing bool, source, destination string, opts Options) error {
+	start := time.Now()
 	if source == "" {
 		return errors.New("give a source path")
 	}
@@ -76,10 +82,10 @@ func Run(ctx context.Context, dialer *wsproto.Dialer, vmID string, pushing bool,
 		opts.Warn = io.Discard
 	}
 	if opts.BigThreshold <= 0 {
-		opts.BigThreshold = 16 << 20
+		opts.BigThreshold = defaultChunkSize
 	}
 	if opts.ChunkSize <= 0 {
-		opts.ChunkSize = 4 << 20
+		opts.ChunkSize = defaultChunkSize
 	}
 	s := session{opts: opts}
 	s.run = func(ctx context.Context, script string, in io.Reader, out io.Writer) error {
@@ -117,6 +123,14 @@ func Run(ctx context.Context, dialer *wsproto.Dialer, vmID string, pushing bool,
 	if err != nil {
 		return err
 	}
+	target := localSummaryPath(destination)
+	if pushing {
+		machine := opts.Machine
+		if machine == "" {
+			machine = vmID
+		}
+		target = machine + ":" + s.remote.String()
+	}
 	m, err := newMatcher(opts.Exclude, name, runtime.GOOS == "windows", runtime.GOOS == "windows")
 	if err != nil {
 		return err
@@ -142,15 +156,7 @@ func Run(ctx context.Context, dialer *wsproto.Dialer, vmID string, pushing bool,
 			}
 		}
 	}
-	listing := new(listingBuffer)
-	err = retryMoved(ctx, func() error {
-		listing.Reset()
-		return s.run(ctx, listScript(s.remote, name), nil, listing)
-	})
-	if err != nil {
-		return err
-	}
-	remote, err := ParseListing(listing.Bytes(), name)
+	remote, err := s.listRemote(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -165,6 +171,7 @@ func Run(ctx context.Context, dialer *wsproto.Dialer, vmID string, pushing bool,
 		invalidNames = validatePullNames(remote, m, name)
 		if name != "" && validRel(name, true) != nil {
 			if m.excluded(name) {
+				(plan{}).report(opts, target, pushing, false, time.Since(start), 0)
 				return nil
 			}
 			return invalidNames
@@ -224,27 +231,33 @@ func Run(ctx context.Context, dialer *wsproto.Dialer, vmID string, pushing bool,
 		}
 	}
 	s.source = m.filter(src.Entries)
+	if src.Root == 'F' {
+		s.namedFile = name
+	}
+	create := name == "" && dst.Root == 'N'
 	if opts.DryRun {
+		if create {
+			writePlanPath(opts.Out, "create", strings.TrimSuffix(target, "/")+"/")
+		}
 		for _, e := range p.before {
-			fmt.Fprintf(opts.Out, "delete %q\n", e.Rel)
+			writePlanEntry(opts.Out, "delete", e)
 		}
 		for _, e := range p.copy {
-			fmt.Fprintf(opts.Out, "copy %q\n", e.Rel)
+			writePlanEntry(opts.Out, "copy", e)
 		}
 		for _, e := range p.after {
-			fmt.Fprintf(opts.Out, "delete %q\n", e.Rel)
+			writePlanEntry(opts.Out, "delete", e)
 		}
-		if dst.Root == 'N' && name == "" {
-			fmt.Fprintf(opts.Out, "create directory %q\n", destination)
-		}
+		p.report(opts, target, pushing, create, time.Since(start), 0)
 		return nil
 	}
 	if err = s.applyRemovals(ctx, p.before, pushing); err != nil {
 		return err
 	}
-	size := fileBytes(p.copy)
-	s.progress = &transferProgress{totalEntries: len(p.copy), totalBytes: size, last: time.Now()}
-	if len(p.copy) > 0 || (name == "" && dst.Root == 'N') {
+	if opts.Progress != nil {
+		s.progress = &transferProgress{totalEntries: len(p.copy), totalBytes: fileBytes(p.copy), last: time.Now()}
+	}
+	if len(p.copy) > 0 || create {
 		if pushing {
 			err = s.push(ctx, p.copy, dst.Parts)
 		} else if len(p.copy) > 0 {
@@ -270,8 +283,20 @@ func Run(ctx context.Context, dialer *wsproto.Dialer, vmID string, pushing bool,
 			return err
 		}
 	}
-	fmt.Fprintf(opts.Out, "%d of %d entries, %d bytes of %d bytes\n", len(p.copy), len(p.copy), size, size)
+	p.report(opts, target, pushing, create, time.Since(start), s.skippedLinks)
 	return nil
+}
+
+func (s *session) listRemote(ctx context.Context, name string) (*Listing, error) {
+	var listing listingBuffer
+	script := listScript(s.remote, name)
+	if err := retryMoved(ctx, func() error {
+		listing.Reset()
+		return s.run(ctx, script, nil, &listing)
+	}); err != nil {
+		return nil, err
+	}
+	return ParseListing(listing.Bytes(), name)
 }
 
 func (s *session) applyRemovals(ctx context.Context, entries []Entry, pushing bool) error {

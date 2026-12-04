@@ -16,8 +16,8 @@ import (
 // MaxCommand is the largest {"command":…} message the server accepts.
 const MaxCommand = 64 << 10
 
-// HeaderCommandLimit is the longest base64 command sent in the
-// X-Bruny-Command header. Longer commands go in the first message, because
+// HeaderCommandLimit is the largest raw command, in bytes, sent as base64
+// in X-Bruny-Command. Longer commands go in the first message, because
 // proxies limit header sizes (SPEC §3.1).
 const HeaderCommandLimit = 4096
 
@@ -72,9 +72,8 @@ func (d *Dialer) ExecTrace(ctx context.Context, vmID string, o ExecOptions) (int
 		limit = HeaderCommandLimit
 	}
 	h := http.Header{}
-	enc := base64.StdEncoding.EncodeToString([]byte(o.Command))
-	if limit > 0 && len(enc) <= limit {
-		h.Set("X-Bruny-Command", enc)
+	if limit > 0 && len(o.Command) <= limit {
+		h.Set("X-Bruny-Command", base64.StdEncoding.EncodeToString([]byte(o.Command)))
 		if o.Stdin == nil {
 			h.Set("X-Bruny-EOF", "1")
 		}

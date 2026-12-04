@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -12,13 +13,22 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const pushPartUnreserved = "unreserved"
 
 // The lock is on the staging inode. Recheck its identity after taking the
 // lock in case another push finished while this shell waited.
 const pushPart = `part_fd=/proc/self/fd/3
 open_part() {
-	if [ "${1-}" = create ] && [ ! -e "$part" ] && [ ! -L "$part" ]; then
+	if [ "${1-}" = exclusive ]; then
+		if ! { [ ! -e "$part" ] && [ ! -L "$part" ] && (umask 077; set -C; : > "$part"); }; then
+			` + magicShell + `
+			printf '%s\n' '` + pushPartUnreserved + `'
+			fail "cannot reserve staging file: $PWD/$part"
+		fi
+	elif [ "${1-}" = create ] && [ ! -e "$part" ] && [ ! -L "$part" ]; then
 		(umask 077; set -C; : > "$part") 2>/dev/null || :
 	fi
 	[ ! -L "$part" ] && [ -f "$part" ] || fail "unsafe staging file: $PWD/$part"
@@ -69,6 +79,15 @@ chmod "$mode" -- "$part_fd"
 mv -fT -- "$part" "$target"
 `
 
+func pushPartPath(rel string) string {
+	dir, name := path.Split(rel)
+	if len(name)+len(partSuffix) > 255 {
+		sum := sha256.Sum256([]byte(name))
+		return fmt.Sprintf("%s.bruny-%x%s", dir, sum[:16], partSuffix)
+	}
+	return rel + partSuffix
+}
+
 func (s *session) pushBig(ctx context.Context, base string, e Entry) error {
 	if s.opts.ChunkSize <= 0 {
 		return fmt.Errorf("chunk size must be positive")
@@ -79,14 +98,64 @@ func (s *session) pushBig(ctx context.Context, base string, e Entry) error {
 	}
 	defer f.Close()
 	dir, name := path.Split(e.Rel)
-	partName := name + partSuffix
-	if len(partName) > 255 {
-		sum := sha256.Sum256([]byte(name))
-		partName = fmt.Sprintf(".bruny-%x%s", sum[:16], partSuffix)
+	base += fmt.Sprintf("enter %s\ntarget=%s\n", shq(strings.TrimSuffix(dir, "/")), dotq(name)) + pushPart
+	part := pushPartPath(e.Rel)
+	exclusive := s.matcher.excluded(part)
+	open := "create"
+	if exclusive {
+		open = "exclusive"
 	}
-	base += fmt.Sprintf("enter %s\ntarget=%s\npart=%s\ncheck_target \"$target\"\n",
-		shq(strings.TrimSuffix(dir, "/")), dotq(name), dotq(partName)) + pushPart
-	offset, remoteHash, err := s.probePushPart(ctx, base)
+	var cleanupParts []string
+	defer func() {
+		if len(cleanupParts) == 0 {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for _, assign := range cleanupParts {
+			_ = retryMoved(cleanupCtx, func() error {
+				return s.run(cleanupCtx, base+assign+"[ ! -e \"$part\" ] && [ ! -L \"$part\" ] && exit 0\nopen_part\nrm -f -- \"$part\"\n", nil, nil)
+			})
+		}
+	}()
+	var stage string
+	var out bytes.Buffer
+	if err := retryMoved(ctx, func() error {
+		candidate := part
+		if exclusive {
+			const attempts = 64
+			candidate = ""
+			for range attempts {
+				name := dir + ".bruny-" + rand.Text()
+				if name != e.Rel && !s.matcher.excluded(name) {
+					candidate = name
+					break
+				}
+			}
+			if candidate == "" {
+				return fmt.Errorf("no available staging path after %d attempts; check --exclude patterns", attempts)
+			}
+		}
+		assign := "part=" + dotq(path.Base(candidate)) + "\n"
+		if exclusive {
+			// A disconnect can hide a successful reservation.
+			cleanupParts = append(cleanupParts, assign)
+		}
+		stage = base + assign + "check_target \"$target\"\n"
+		out.Reset()
+		err := s.run(ctx, stage+"open_part "+open+"\n"+magicShell+
+			"\nprintf '%s %s\\n' \"$part_size\" \"$(digest \"$part_fd\")\"\n", nil, &out)
+		if exclusive && err != nil {
+			record, _ := afterMagic(out.Bytes())
+			if bytes.Equal(record, []byte(pushPartUnreserved+"\n")) {
+				cleanupParts = cleanupParts[:len(cleanupParts)-1]
+			}
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	offset, remoteHash, err := parsePushPart(out.Bytes())
 	if err != nil {
 		return err
 	}
@@ -101,7 +170,7 @@ func (s *session) pushBig(ctx context.Context, base string, e Entry) error {
 		reset := fmt.Sprintf("open_part\nif [ \"$part_size\" -ne 0 ]; then\n"+
 			"  [ \"$part_size\" -eq %d ] && [ \"$(digest \"$part_fd\")\" = %s ] || fail 'staging contents changed'\n"+
 			"  truncate -s 0 -- \"$part_fd\"\nfi\n", offset, shq(remoteHash))
-		if err := retryMoved(ctx, func() error { return s.run(ctx, base+reset, nil, nil) }); err != nil {
+		if err := retryMoved(ctx, func() error { return s.run(ctx, stage+reset, nil, nil) }); err != nil {
 			return err
 		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -127,7 +196,7 @@ func (s *session) pushBig(ctx context.Context, base string, e Entry) error {
 			return err
 		}
 		end := offset + length
-		command := fmt.Sprintf("%soffset=%d\nlength=%d\nend=%d\n%s", base, offset, length, end, pushReceiveChunk)
+		command := fmt.Sprintf("%soffset=%d\nlength=%d\nend=%d\n%s", stage, offset, length, end, pushReceiveChunk)
 		if err := retryMoved(ctx, func() error {
 			if _, err := chunk.Seek(0, io.SeekStart); err != nil {
 				return err
@@ -143,21 +212,19 @@ func (s *session) pushBig(ctx context.Context, base string, e Entry) error {
 		return err
 	}
 	command := fmt.Sprintf("%swanted=%s\nmode=%o\nmtime=%s\nstamp='%d.%09d'\n%s",
-		base, shq(hex.EncodeToString(h.Sum(nil))), e.Mode&07777, shq(pushEpoch(e.MTime)),
+		stage, shq(hex.EncodeToString(h.Sum(nil))), e.Mode&07777, shq(pushEpoch(e.MTime)),
 		e.MTime.Unix(), e.MTime.Nanosecond(), pushFinishBig)
-	return retryMoved(ctx, func() error { return s.run(ctx, command, nil, nil) })
+	if err := retryMoved(ctx, func() error { return s.run(ctx, command, nil, nil) }); err != nil {
+		return err
+	}
+	if exclusive {
+		cleanupParts = cleanupParts[:len(cleanupParts)-1]
+	}
+	return nil
 }
 
-func (s *session) probePushPart(ctx context.Context, base string) (int64, string, error) {
-	var out bytes.Buffer
-	if err := retryMoved(ctx, func() error {
-		out.Reset()
-		return s.run(ctx, base+"open_part create\n"+magicShell+
-			"\nprintf '%s %s\\n' \"$part_size\" \"$(digest \"$part_fd\")\"\n", nil, &out)
-	}); err != nil {
-		return 0, "", err
-	}
-	record, err := afterMagic(out.Bytes())
+func parsePushPart(out []byte) (int64, string, error) {
+	record, err := afterMagic(out)
 	if err != nil {
 		return 0, "", err
 	}

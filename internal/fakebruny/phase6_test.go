@@ -77,6 +77,31 @@ func phase6Wait(t *testing.T, s *Server, id, status string) {
 	}
 }
 
+func TestMachineActionsRejectUnsupportedValues(t *testing.T) {
+	s := phase6Server(t)
+	id := s.AddVM("source", "default-4g")
+	path := "/vms/" + id + "/actions"
+	for _, action := range []string{"pause", "resume"} {
+		res := phase6Request(t, s, http.MethodPost, path, fmt.Sprintf(`{"action":%q}`, action))
+		phase6Error(t, res, http.StatusBadRequest, "invalid_action")
+	}
+	if vm := s.VM(id); vm["status"] != "running" || vm["desired_state"] != "running" {
+		t.Fatalf("unsupported actions changed the machine: %v", vm)
+	}
+}
+
+func TestMachineActionsAcceptReboot(t *testing.T) {
+	s := phase6Server(t)
+	id := s.AddVM("source", "default-4g")
+	path := "/vms/" + id + "/actions"
+	res := phase6Request(t, s, http.MethodPost, path, `{"action":"reboot"}`)
+	job := phase6JSON[struct{ Operation op }](t, res, http.StatusAccepted)
+	if job.Operation.Kind != "reboot" || job.Operation.ID == "" {
+		t.Fatalf("expected a reboot operation, got %+v", job.Operation)
+	}
+	phase6Wait(t, s, job.Operation.ID, "succeeded")
+}
+
 func TestLinkLimitsAndAtomicPatch(t *testing.T) {
 	s := phase6Server(t)
 	s.MaxPage = 1
@@ -143,13 +168,14 @@ func TestSnapshotScopesAndPatch(t *testing.T) {
 		Cursor string `json:"next_cursor"`
 	}
 	for _, tc := range []struct{ scope, id, cursor string }{
-		{"mine", job.Snapshot.ID, ""}, {"org", org, ""}, {"organization", org, ""}, {"all", job.Snapshot.ID, "cur_1"},
+		{"mine", job.Snapshot.ID, ""}, {"organization", org, ""}, {"all", job.Snapshot.ID, "cur_1"},
 	} {
 		listed := phase6JSON[page](t, phase6Request(t, s, "GET", "/snapshots?scope="+tc.scope+"&vm="+source, ""), 200)
 		if len(listed.Items) != 1 || listed.Items[0].ID != tc.id || listed.Cursor != tc.cursor {
 			t.Fatalf("%s scope: %+v", tc.scope, listed)
 		}
 	}
+	phase6Error(t, phase6Request(t, s, "GET", "/snapshots?scope=org", ""), 400, "invalid_scope")
 	next := phase6JSON[page](t, phase6Request(t, s, "GET", "/snapshots?scope=all&cursor=cur_1", ""), 200)
 	if len(next.Items) != 1 || next.Items[0].ID != org || next.Cursor != "" {
 		t.Fatalf("second page: %+v", next)
@@ -182,7 +208,8 @@ func TestForkSnapshotIdempotencyAndCapacity(t *testing.T) {
 	path := "/snapshots/" + snap + "/fork"
 	phase6Error(t, phase6Request(t, s, "POST", path, `{"count":11}`), 400, "invalid_count")
 	phase6Error(t, phase6Request(t, s, "POST", path, `{"name":"-bad"}`), 400, "invalid_name")
-	body := `{"count":3,"name":"clone"}`
+	phase6Error(t, phase6Request(t, s, "POST", path, `{"agent_logins":"true"}`), 400, "invalid_request")
+	body := `{"agent_logins":true,"count":3,"name":"clone"}`
 	first := phase6Request(t, s, "POST", path, body, "fork-key")
 	result := phase6JSON[struct {
 		Asked int

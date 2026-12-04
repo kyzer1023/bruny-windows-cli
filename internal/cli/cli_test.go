@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,15 +28,16 @@ const testKey = "abx_cli_test"
 const testProxy = "C:/Program Files/bruny/bruny.exe"
 
 type harness struct {
-	t       *testing.T
-	fb      *fakebruny.Server
-	home    string
-	env     map[string]string
-	stdin   string
-	tty     bool
-	secrets []string
-	opened  []string
-	term    Terminal
+	t         *testing.T
+	fb        *fakebruny.Server
+	home      string
+	env       map[string]string
+	stdin     string
+	tty       bool
+	stderrTTY bool
+	secrets   []string
+	opened    []string
+	term      Terminal
 	// ctx, when set, is the context commands run with (for interrupts).
 	ctx context.Context
 
@@ -95,7 +98,7 @@ func (h *harness) run(args ...string) result {
 		Getenv:           func(k string) string { return h.env[k] },
 		StdinIsTerminal:  func() bool { return h.tty },
 		StdoutIsTerminal: func() bool { return false },
-		StderrIsTerminal: func() bool { return false },
+		StderrIsTerminal: func() bool { return h.stderrTTY },
 		ReadSecret: func(ctx context.Context, prompt string) (string, error) {
 			errb.WriteString(prompt)
 			if len(h.secrets) == 0 {
@@ -160,8 +163,14 @@ func lastBody(t *testing.T, fb *fakebruny.Server, method, path string) map[strin
 
 func TestUsageAndExitCodes(t *testing.T) {
 	h := newHarness(t)
-	h.run().want(t, 0, "Usage: bruny <command>")
-	h.run("help").want(t, 0, "Commands:")
+	if r := h.run(); r.code != ExitUsage || r.stdout != "" || !strings.Contains(r.stderr, "Usage: bruny <command>") {
+		t.Fatalf("no-argument usage = %+v", r)
+	}
+	for _, arg := range []string{"help", "-h", "--help"} {
+		if r := h.run(arg); r.code != ExitOK || r.stderr != "" || !strings.Contains(r.stdout, "Usage: bruny <command>") {
+			t.Fatalf("%s output = %+v", arg, r)
+		}
+	}
 	h.run("help", "create").want(t, 0, "--size")
 	h.run("help", "host", "rm").want(t, 0, "usage: bruny host rm MACHINE PORT")
 	h.run("help", "snapshots", "create").want(t, 0, "usage: bruny snapshot create MACHINE", "--pause")
@@ -199,7 +208,9 @@ func TestLoginWithAPIKeyFlagSavesPrivateConfig(t *testing.T) {
 			t.Fatalf("config.json DACL = %+v", sec)
 		}
 	}
-	h.run("whoami").want(t, 0, "Personal", "jane@example.com")
+	if r := h.run("whoami"); r.code != ExitOK || r.stderr != "" || r.stdout != "jane@example.com (Personal) on "+h.fb.URL+"\n" {
+		t.Fatalf("whoami output = %+v", r)
+	}
 	h.run("logout").want(t, 0, "Signed out", "/api-keys")
 	c, _ = config.Load(p)
 	if c.APIKey != "" {
@@ -291,6 +302,17 @@ func TestListCreateLifecycle(t *testing.T) {
 	h.run("stop", "box").want(t, 0, "box is already paused.")
 	h.run("list").want(t, 0, "paused")
 	h.run("resume", "box", "--no-wait").want(t, 0, "Resuming box.")
+	h.run("start", "box").want(t, 0, "box is", "running.")
+	var actions []string
+	for _, req := range h.fb.Requests() {
+		if req.Method == http.MethodPost && strings.HasSuffix(req.Path, "/actions") {
+			actions = append(actions, req.Body)
+		}
+	}
+	wantActions := []string{`{"action":"stop"}`, `{"action":"stop"}`, `{"action":"start"}`, `{"action":"start"}`}
+	if !slices.Equal(actions, wantActions) {
+		t.Fatalf("lifecycle action bodies = %v, want %v", actions, wantActions)
+	}
 
 	h.run("delete", "box").want(t, 1, "add --yes")
 	h.tty = true
@@ -326,17 +348,25 @@ func TestCreateFromSnapshot(t *testing.T) {
 	h := newHarness(t)
 	h.signIn()
 	h.run("create", "source", "--size", "large").want(t, 0)
-	h.run("snapshot", "create", "source", "--name", "saved").want(t, 0)
+	saved := snapshotJSON(t, h.run("snapshot", "create", "source", "--name", "saved", "--json"))
+	path := "/v1/snapshots/" + saved.ID + "/fork"
 	h.run("create", "copy", "--from", "saved", "--json").want(t, 0,
 		`"name": "copy"`, `"plan": "large-16"`, `"status": "running"`)
-	h.run("create", "--no-wait", "--from", "saved", "second", "--json").want(t, 0, `"name": "second"`)
+	want := map[string]any{"agent_logins": true, "count": float64(1), "name": "copy"}
+	if got := lastBody(t, h.fb, http.MethodPost, path); !maps.Equal(got, want) {
+		t.Fatalf("create --from body = %v, want %v", got, want)
+	}
+	h.run("create", "--no-wait", "--from", "saved", "--no-agent-logins", "--json").want(t, 0, `"plan": "large-16"`)
+	want = map[string]any{"agent_logins": false, "count": float64(1)}
+	if got := lastBody(t, h.fb, http.MethodPost, path); !maps.Equal(got, want) {
+		t.Fatalf("unnamed create --from body = %v, want %v", got, want)
+	}
 
 	start := len(h.fb.Requests())
 	for _, option := range []string{"--size", "--region", "--image", "--starter"} {
 		h.run("create", option+"=", "--from", "saved").want(t, 2, "--from", option)
 	}
 	h.run("create", "--from=").want(t, 2, "--from")
-	h.run("create", "--from", "saved", "--no-agent-logins").want(t, ExitUsage, "--from", "--no-agent-logins")
 	if len(h.fb.Requests()) != start {
 		t.Fatal("invalid create flags made an API request")
 	}

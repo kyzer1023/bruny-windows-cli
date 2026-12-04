@@ -89,10 +89,18 @@ func (c *Client) CreateVM(ctx context.Context, req CreateVMRequest, idemKey stri
 		headers: map[string]string{"Idempotency-Key": idemKey}})
 }
 
-// Action runs pause, resume or reboot.
-func (c *Client) Action(ctx context.Context, id, action string) (*VMResult, error) {
+// VMAction is an action sent to POST /v1/vms/{id}/actions.
+type VMAction string
+
+const (
+	ActionStop  VMAction = "stop"
+	ActionStart VMAction = "start"
+)
+
+// Action stops or starts a machine.
+func (c *Client) Action(ctx context.Context, id string, action VMAction) (*VMResult, error) {
 	return c.mutateVM(ctx, request{method: http.MethodPost, path: "/vms/" + url.PathEscape(id) + "/actions",
-		body: map[string]string{"action": action}})
+		body: map[string]VMAction{"action": action}})
 }
 
 // Wake starts a paused machine for a connection (POST /vms/{id}/wake). It

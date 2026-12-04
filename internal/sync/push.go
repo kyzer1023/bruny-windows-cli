@@ -60,9 +60,7 @@ func (s *session) pushBase() string {
 // Leave room in the command limit for JSON escaping and the common script.
 const pushBatchLimit = 24 << 10
 
-// Push probes partial files at their actual paths. A listing can be stale or
-// omit a sibling of a single-file destination.
-func (s *session) push(ctx context.Context, entries []Entry, _ map[string]int64) error {
+func (s *session) push(ctx context.Context, entries []Entry, parts map[string]int64) error {
 	var dirs, small, big []Entry
 	for _, e := range entries {
 		if err := validRel(e.Rel, runtime.GOOS == "windows"); err != nil {
@@ -80,7 +78,19 @@ func (s *session) push(ctx context.Context, entries []Entry, _ map[string]int64)
 			if e.Size < 0 {
 				return fmt.Errorf("invalid size for %q", e.Rel)
 			}
-			if e.Size > 0 && e.Size >= s.opts.BigThreshold {
+			chunked := e.Size > 0 && e.Size >= s.opts.BigThreshold
+			if part := pushPartPath(e.Rel); !chunked && !s.matcher.excluded(part) {
+				_, chunked = parts[part]
+				if !chunked && e.Rel == s.namedFile {
+					// The named-file listing omits the staging sibling.
+					listing, err := s.listRemote(ctx, part)
+					if err != nil {
+						return err
+					}
+					_, chunked = listing.Parts[part]
+				}
+			}
+			if chunked {
 				big = append(big, e)
 			} else {
 				small = append(small, e)

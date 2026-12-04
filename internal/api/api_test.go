@@ -87,7 +87,7 @@ func TestNoRetryForNonIdempotentPOST(t *testing.T) {
 	defer fb.Close()
 	id := fb.AddVM("box", "default-4g")
 	fb.Inject(fakebruny.Fault{Method: "POST", Path: "/v1/vms/*", Status: 503, Code: "host_unreachable", Message: "down"})
-	_, err := newClient(t, fb, key).Action(context.Background(), id, "pause")
+	_, err := newClient(t, fb, key).Action(context.Background(), id, api.ActionStop)
 	if !api.IsCode(err, "host_unreachable") {
 		t.Fatalf("got %v", err)
 	}
@@ -185,7 +185,7 @@ func TestWaitOperationLongPolls(t *testing.T) {
 	c := newClient(t, fb, key)
 	ctx := context.Background()
 	id := fb.AddVM("box", "default-4g")
-	res, err := c.Action(ctx, id, "pause")
+	res, err := c.Action(ctx, id, api.ActionStop)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestWaitOperationFailure(t *testing.T) {
 	fb.FailNextOp = "The host ran out of room."
 	c := newClient(t, fb, key)
 	id := fb.AddVM("box", "default-4g")
-	res, _ := c.Action(context.Background(), id, "pause")
+	res, _ := c.Action(context.Background(), id, api.ActionStop)
 	_, err := c.WaitOperation(context.Background(), res.Operation, fast())
 	if err == nil || err.Error() != "The host ran out of room." {
 		t.Fatalf("got %v", err)
@@ -229,7 +229,7 @@ func TestWaitOperationTimeout(t *testing.T) {
 	fb.OpDuration = time.Hour
 	c := newClient(t, fb, key)
 	id := fb.AddVM("box", "default-4g")
-	res, _ := c.Action(context.Background(), id, "pause")
+	res, _ := c.Action(context.Background(), id, api.ActionStop)
 	w := fast()
 	w.Timeout = 50 * time.Millisecond
 	if _, err := c.WaitOperation(context.Background(), res.Operation, w); !errors.Is(err, api.ErrWaitTimeout) {
@@ -448,7 +448,7 @@ func TestWaitDeadlineBoundsInFlightPoll(t *testing.T) {
 	fb.WaitUnit = time.Second // a ?wait=20 poll would block 20 s
 	c := newClient(t, fb, key)
 	id := fb.AddVM("box", "default-4g")
-	res, _ := c.Action(context.Background(), id, "pause")
+	res, _ := c.Action(context.Background(), id, api.ActionStop)
 	start := time.Now()
 	_, err := c.WaitOperation(context.Background(), res.Operation, api.Waiter{Wait: 20, Timeout: 300 * time.Millisecond})
 	if !errors.Is(err, api.ErrWaitTimeout) || time.Since(start) > 3*time.Second {

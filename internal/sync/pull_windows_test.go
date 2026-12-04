@@ -2,6 +2,7 @@ package sync
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,8 +13,35 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kyzer1023/bruny-windows-cli/internal/fakebruny"
 	"golang.org/x/sys/windows"
 )
+
+func TestPullWindowsSummaryExcludesSkippedSymlink(t *testing.T) {
+	savedSetPullSymlink := setPullSymlink
+	t.Cleanup(func() { setPullSymlink = savedSetPullSymlink })
+	setPullSymlink = func(windows.Handle, []byte) error { return windows.ERROR_PRIVILEGE_NOT_HELD }
+	dialer, vm := destinationTestMachine(t, func(script string, _ []byte) fakebruny.ExecResult {
+		if strings.Contains(script, "exec find") {
+			return fakebruny.ExecResult{Stdout: []byte(magic + "F\x00l\t6\t0\t777\x00./link\x00target\x00")}
+		}
+		return fakebruny.ExecResult{Stdout: pullFixtureGzip(pullTarBytes(pullTarItem{
+			header: tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "target"},
+		}))}
+	})
+	dst := t.TempDir()
+	var out, warn bytes.Buffer
+	if err := Run(t.Context(), dialer, vm, false, "~/link", dst, Options{Out: &out, Warn: &warn}); err != nil {
+		t.Fatal(err)
+	}
+	assertDestinationAbsent(t, localPath(dst, "link"))
+	if !strings.Contains(warn.String(), "skipped symbolic links") {
+		t.Errorf("missing symlink privilege warning: %q", &warn)
+	}
+	if !strings.HasPrefix(out.String(), "Pulled 0 files (0 B)") {
+		t.Errorf("skipped link counted as copied: %q", &out)
+	}
+}
 
 func TestPullWindowsHoldsStageDuringRenameRetry(t *testing.T) {
 	for _, size := range []struct {

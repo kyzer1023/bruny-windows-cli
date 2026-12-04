@@ -41,7 +41,7 @@ func TestResourceListsRequireItemsArray(t *testing.T) {
 			}
 			vms, err := c.ListVMs(t.Context())
 			check("machines", len(vms), err)
-			snapshots, err := c.ListSnapshots(t.Context(), "")
+			snapshots, err := c.ListSnapshots(t.Context(), "", "")
 			check("snapshots", len(snapshots), err)
 			links, err := c.ListLinks(t.Context(), "")
 			if err == nil && links == nil {
@@ -107,7 +107,7 @@ func TestAcceptedMachineChangeRequiresOperation(t *testing.T) {
 		run  func(context.Context) (*api.VMResult, error)
 	}{
 		{"create", func(ctx context.Context) (*api.VMResult, error) { return c.CreateVM(ctx, api.CreateVMRequest{}, "key") }},
-		{"pause", func(ctx context.Context) (*api.VMResult, error) { return c.Action(ctx, "vm-1", "pause") }},
+		{"stop", func(ctx context.Context) (*api.VMResult, error) { return c.Action(ctx, "vm-1", api.ActionStop) }},
 		{"wake", func(ctx context.Context) (*api.VMResult, error) { return c.Wake(ctx, "vm-1") }},
 		{"delete", func(ctx context.Context) (*api.VMResult, error) { return c.DeleteVM(ctx, "vm-1") }},
 	} {

@@ -18,9 +18,9 @@ var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 // (and false) when top-level Includes already reach the target for every
 // OpenSSH client (match reports which clients resolve an Include argument
 // to bruny's ssh_config; see Paths.IncludeMatcher). A UTF-8 byte order
-// mark stays first, and the new line ends with the file's own line ending
-// (CRLF if the file has any CRLF, else LF). Nothing else in the file
-// changes.
+// mark stays first. The Include and the blank line after it use the file's
+// own line ending (CRLF if the file has any CRLF, else LF). Nothing else
+// in the file changes.
 func AddInclude(data []byte, line string, match func(arg string) Clients) ([]byte, bool) {
 	var bom []byte
 	body := data
@@ -34,9 +34,10 @@ func AddInclude(data []byte, line string, match func(arg string) Clients) ([]byt
 	if bytes.Contains(body, []byte("\r\n")) {
 		nl = "\r\n"
 	}
-	out := make([]byte, 0, len(data)+len(line)+2)
+	out := make([]byte, 0, len(data)+len(line)+2*len(nl))
 	out = append(out, bom...)
 	out = append(out, line...)
+	out = append(out, nl...)
 	out = append(out, nl...)
 	out = append(out, body...)
 	return out, true

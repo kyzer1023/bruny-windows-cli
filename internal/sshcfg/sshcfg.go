@@ -264,6 +264,7 @@ func RenderConfig(proxy, ref string, names []string) ([]byte, error) {
 		fmt.Fprintf(&b, "  IdentityFile %s\n", key)
 		b.WriteString("  IdentitiesOnly yes\n")
 		fmt.Fprintf(&b, "  UserKnownHostsFile %s\n", known)
+		b.WriteString("  ServerAliveInterval 30\n")
 	}
 	return []byte(b.String()), nil
 }

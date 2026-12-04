@@ -70,11 +70,14 @@ func TestSnapshotListRepeatedCursor(t *testing.T) {
 		if scope := r.URL.Query().Get("scope"); scope != "mine" {
 			t.Errorf("scope = %q, want mine", scope)
 		}
+		if vm := r.URL.Query().Get("vm"); vm != "vm-1" {
+			t.Errorf("vm = %q, want vm-1", vm)
+		}
 		fmt.Fprint(w, `{"items":[{"id":"123","name":"backup"}],"next_cursor":"same"}`)
 	}))
 	defer srv.Close()
 	c := api.New(srv.URL, key, "test")
-	list, err := c.ListSnapshots(context.Background(), "")
+	list, err := c.ListSnapshots(context.Background(), "", "vm-1")
 	if err == nil || !strings.Contains(err.Error(), "repeated") || len(list) != 0 {
 		t.Fatalf("ListSnapshots = (%+v, %v), want repeated cursor error with no partial results", list, err)
 	}

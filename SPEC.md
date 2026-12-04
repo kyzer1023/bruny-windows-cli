@@ -16,8 +16,9 @@ Each fact below carries a tag saying where it came from:
 | **[W]** | https://docs.bruny.dev/websockets | Authoritative, public |
 | **[I]** | https://bruny.dev/install, which redirects with a 302 to https://app.bruny.dev/cli/install.sh | Authoritative, public |
 | **[S]** | https://app.bruny.dev/cli/SHA256SUMS, `/cli/VERSION`, and unauthenticated `GET /v1/regions\|plans\|images` | Authoritative, observed 2026-12-04 |
-| **[B]** | Static string and symbol inspection of the public release binary `bruny-linux-amd64` v0.6.3 (sha256 `77b4ef18…bf4`). The binary was **never executed or disassembled**: only `go version -m` and printable strings were read, for interoperability. | Strong inference. Undocumented, so it may change without notice |
+| **[B]** | Static string and symbol inspection of the public release binary `bruny-linux-amd64` v0.6.3 (SHA-256 `77b4ef18…bf4`) using `go version -m` and printable strings | Strong inference. Undocumented, so it may change without notice |
 | **[L]** | Live observation 2026-12-04: unauthenticated route probing (404 "No such endpoint." vs 401 means the route exists), read-only same-origin GETs from the signed-in dashboard via the Playwright MCP Chrome extension, and static inspection of the public dashboard JS bundle (`/assets/index-*.js`) for routes, enums and the snapshot create payload | Authoritative for the dashboard/session path; API-key path assumed identical |
+| **[P]** | Official Linux v0.6.3 CLI run against a loopback HTTP and WebSocket fixture | Observed client behavior |
 | **[A]** | Our assumption or design choice | To be confirmed |
 
 Docs URLs that return the SPA shell (`/llms.txt`, `/sitemap.xml`) contain nothing more. The docs consist of exactly two pages.
@@ -34,7 +35,7 @@ Docs URLs that return the SPA shell (`/llms.txt`, `/sitemap.xml`) contain nothin
 
 ## 1. Command surface
 
-Global usage: `bruny <command> [arguments]`, with `bruny <command> -h` for per-command help and `bruny help`. A machine is referenced by its **name, its ID, or a unique prefix of its ID** [D]. Snapshots accept the same reference forms [B]. An ambiguous prefix fails with `409 ambiguous_ref` [W].
+Use `bruny <command> [arguments]` to run a command and `bruny <command> -h` for its options. With no arguments, `bruny` prints usage to stderr and exits 2. `help`, `-h`, and `--help` print help to stdout and exit 0. A machine is referenced by its **name, its ID, or a unique prefix of its ID** [D]. Snapshots accept the same reference forms [B]. An ambiguous prefix fails with `409 ambiguous_ref` [W].
 
 Global environment [D][B]:
 
@@ -42,7 +43,7 @@ Global environment [D][B]:
 |---|---|
 | `BRUNY_API_KEY` | Use this key instead of the saved one (for CI) |
 | `BRUNY_URL` | Dashboard/API origin, default `https://app.bruny.dev`. `login --url` [I] persists it |
-| `BRUNY_CONFIG` | Config file path override [B] (whether it names a file or a directory is a gap, see G-14) |
+| `BRUNY_CONFIG` | Path to the config file [P] |
 | `NO_COLOR` | Disables ANSI styling [B] |
 | `ATTABOX_*` | Legacy aliases [B]. Low priority on Windows |
 
@@ -52,16 +53,16 @@ Global environment [D][B]:
 |---|---|---|
 | `login` | `login [--api-key KEY] [--no-browser] [--url URL]` | Device-style sign-in. It calls `POST /v1/device/codes` [B], prints `Your sign-in code: NNNNNN`, and opens `{url}/device/auth…` in the browser [B]. The user types the code there, copies the API key the page shows, and pastes it into the terminal (`API key:` prompt, no echo). Pasting the 6-digit code instead of the key is detected: "that is the sign-in code, which goes in the browser page…" [B]. The key is validated (`GET /v1/me` [B]) and saved. `--no-browser` prints the link instead of opening it. `--api-key KEY`, or a key on **stdin** when stdin is not a terminal, only validates and saves the key. With organizations, `login` asks which account to use ("Personal" or an organization) [D][B]. On success it prints `Welcome to Bruny! You are signed in as …` and a "What's next" block [B]. |
 | `logout` | `logout` | Deletes the saved key and prints "To stop the key working everywhere, revoke it at {url}/api-keys." [B] |
-| `whoami` | `whoami` | `GET /v1/me` → account name and email [B] |
+| `whoami` | `whoami [--json]` | Calls `GET /v1/me` and prints `<email> (<account>) on <url>`. `--json` prints the response as JSON |
 
 ### 1.2 Machines
 
 | Command | Aliases | Synopsis | Notes |
 |---|---|---|---|
 | `list` | `ls` | `list [--json]` | `GET /v1/vms?limit=200`, newest first. Table columns `NAME STATUS SIZE REGION CREATED` [B] |
-| `create` | | `create [NAME] [--size SIZE] [--region REGION] [--image IMAGE] [--starter PACKAGE] [--no-agent-logins] [--from SNAPSHOT] [--no-wait] [--json]` | `--size`: `tiny\|small\|medium\|large` picks the first available plan of that class, or pass an exact plan id. Default: small. With no region or image given, the first available one is used, and an invalid value lists the choices [D][B]. `--starter`: `default\|laravel\|typescript\|java\|motion\|marketing`. `--starter default` means none [B]. `--from` creates from a snapshot, so size, region, image and starter do not apply [B]. Windows rejects those flags and `--no-agent-logins` with `--from` because the fork API inherits the snapshot contents [A]. Uses `POST /v1/vms?wait=N` with an `Idempotency-Key` header [B], then waits on the operation. |
-| `pause` | `stop` | `pause NAME [--no-wait]` | `POST /v1/vms/{id}/actions {"action":"pause"}`, then waits |
-| `resume` | `start` | `resume NAME [--no-wait]` | `{"action":"resume"}` |
+| `create` | | `create [NAME] [--size SIZE] [--region REGION] [--image IMAGE] [--starter PACKAGE] [--no-agent-logins] [--from SNAPSHOT] [--no-wait] [--json]` | `--size` accepts `tiny\|small\|medium\|large` or an exact plan ID. The default is `small`. With no region or image given, the first available one is used, and an invalid value lists the choices [D][B]. `--starter` accepts `default\|laravel\|typescript\|java\|motion\|marketing`. `--starter default` selects no starter [B]. `--from` uses the snapshot fork endpoint and inherits size, region, image, and contents. It accepts `--no-agent-logins`. Creating a fresh machine calls `POST /v1/vms` with an `Idempotency-Key` header, then waits on the operation by default. |
+| `pause` | `stop` | `pause NAME [--no-wait]` | Sends `{"action":"stop"}` to `POST /v1/vms/{id}/actions`, then waits by default [P] |
+| `resume` | `start` | `resume NAME [--no-wait]` | Sends `{"action":"start"}` to the same endpoint, then waits by default [P] |
 | `delete` | `rm` | `delete NAME [--yes\|-y] [--no-wait]` | Without `--yes`, asks the user to type the machine name. A locked machine fails with `409 machine_locked` [D] |
 | `set` | | `set NAME [--idle MINUTES\|never\|default] [--auto-wake on\|off\|default]` | With no flags, shows `auto-pause` and `auto-wake` and their source [B]. `--idle` accepts 10, 20, 30, 40, 50, 60, `never` or `default` [B]. Maps to `PATCH /v1/vms/{id}` with `idle_pause_minutes` (0 means never, `null` means the default) and `auto_wake` (`null` means the default) [D] |
 
@@ -71,10 +72,10 @@ Global environment [D][B]:
 |---|---|---|
 | `ssh` | `ssh NAME [--no-wake]` / `ssh NAME --stdio [--port 22]` | Interactive: the `shell` WebSocket, not OpenSSH. `--stdio`: the `tcp` WebSocket bridged to stdin/stdout, used as OpenSSH `ProxyCommand` [W][B] |
 | `ssh-config` | `ssh-config [NAME…]` / `ssh-config --remove NAME` | See §5 |
-| `attach` | `attach NAME` | The `attach` WebSocket. `~.` at the start of a line detaches [D] |
+| `attach` | `attach NAME [--no-wake]` | The `attach` WebSocket. `~.` at the start of a line detaches [D] |
 | `exec` | `exec [--no-wake] NAME [--] COMMAND [ARGUMENTS…]` | The `exec` WebSocket. Exits with the remote status. A single COMMAND argument is run as shell code. Several arguments are POSIX-quoted and joined, as `ssh` does [B]. Stdin is forwarded **only when it is not a terminal** [B] |
 
-Auto-wake [D][B]: `ssh`, `exec`, `push` and `pull` first resolve the machine. If it is paused and auto-wake is on, they call `POST /v1/vms/{id}/wake` and wait on the returned operation. `--no-wake` fails instead, with "%s is %s, and --no-wake was given. "bruny resume %s" starts it". `409 auto_wake_off` means auto-wake is disabled. `attach` presumably wakes too ([A], see G-11).
+`ssh`, `exec`, `push`, and `pull` resolve the machine first [D][B]. If it is paused and auto-wake is on, they call `POST /v1/vms/{id}/wake` and wait on the operation. `--no-wake` fails on a paused machine. `409 auto_wake_off` means auto-wake is disabled. Windows extends auto-wake and `--no-wake` to `attach` (G-11).
 
 ### 1.4 File sync
 
@@ -87,13 +88,13 @@ Documented [D]: `host NAME PORT`, `host list`, `host rm NAME PORT`. The v0.6.3 b
 ```
 bruny host MACHINE PORT [--json]              make a link (or show the one the port has)
 bruny host list [MACHINE] [--json]            links and their visits (alias: ls)
-bruny host public MACHINE PORT                no token needed
-bruny host protect MACHINE PORT               token required again
+bruny host public MACHINE PORT [--json]       no token needed
+bruny host protect MACHINE PORT [--json]      token required again
 bruny host rename MACHINE PORT NAME [--json]  3–40 chars [a-z0-9-], paid plans; old address stops working
 bruny host rm MACHINE PORT                    address stops working; the next link for that port is new
 ```
 
-There is a limit of 10 links per machine. Link URLs look like `https://calm-otter-7k2q.bruny.link?_token=…` [D].
+With `--json`, `host public` and `host protect` print the updated link object. There is a limit of 10 links per machine. Link URLs look like `https://calm-otter-7k2q.bruny.link?_token=…` [D].
 
 ### 1.6 Snapshots, fork, restore (undocumented) [B]
 
@@ -101,17 +102,19 @@ These are present in v0.6.3 help text but absent from docs.bruny.dev:
 
 ```
 bruny snapshot create MACHINE [--name NAME] [--description TEXT] [--share] [--pause]
-bruny snapshot list [--org|--all] [--json]          (alias: ls; also `bruny snapshots`)
+bruny snapshot list [--org|--all] [--machine MACHINE] [--json]  (aliases: snapshot ls, snapshots)
 bruny snapshot show SNAPSHOT [--json]
 bruny snapshot rename SNAPSHOT NEW-NAME
-bruny snapshot share|unshare SNAPSHOT
+bruny snapshot share SNAPSHOT [--yes|-y]
+bruny snapshot unshare SNAPSHOT
 bruny snapshot delete SNAPSHOT [--yes]              (alias: rm)
-bruny fork MACHINE|SNAPSHOT [--name NAME] [--count N(1–10)] [--machine|--snapshot] [--no-wait] [--json]
+bruny fork MACHINE|SNAPSHOT [--name NAME] [--count N(1–10)] [--machine|--snapshot] [--no-agent-logins] [--no-wait] [--json]
 bruny restore MACHINE [SNAPSHOT] [--no-undo] [--yes]
 ```
 
 - `--pause` on `snapshot create` stops the machine while its memory is written. It is slower, but suited to a machine whose memory changes quickly.
 - `--share` creates an organization-visible snapshot. The default is private. The CLI maps the flag to the request's `visibility` field (§2.2).
+- Without `--yes` or `-y`, `snapshot share` prompts on a terminal and accepts `y` or `yes`. Declining exits 1 without a PATCH. With redirected stdin, the command exits 1 and prints `add --yes to confirm`.
 - For snapshot references, Windows resolves a full ID first, then an exact name, then a unique ID prefix [A]. An ambiguous name or prefix fails with `409 ambiguous_ref`.
 - The START column on snapshots is `instant` (the fork resumes memory in 1–2 s) or `boots`.
 - `restore` first takes an undo snapshot of a running machine, kept 7 days, unless `--no-undo`.
@@ -140,7 +143,7 @@ Base: `{BRUNY_URL}/v1`, JSON, `Authorization: Bearer <key>` (keys look like `abx
 | `GET /vms/{id}` | | |
 | `PATCH /vms/{id}` | `{"name"}`, `{"locked":bool}`, `{"idle_pause_minutes":0\|10..60\|null, "auto_wake":bool\|null}` | |
 | `DELETE /vms/{id}` | | `409 machine_locked` |
-| `POST /vms/{id}/actions` | `{"action":"pause"\|"resume"\|"reboot"}` | |
+| `POST /vms/{id}/actions` | `{"action":"stop"\|"start"\|"reboot"}` | The CLI sends `stop` for `pause` and `start` for `resume` [P] |
 | `POST /vms/{id}/wake` | | `{"vm","operation"}`. `operation` is null if the machine is already running. `409 auto_wake_off` |
 | `GET\|PATCH /settings` | `{"idle_pause_minutes","auto_wake"}` | Only the account owner can PATCH |
 | `GET /vms/{id}/metrics` | | Last 15 minutes |
@@ -155,10 +158,10 @@ Base: `{BRUNY_URL}/v1`, JSON, `Authorization: Bearer <key>` (keys look like `abx
 | `{url}/device/auth` (browser page) | Where the user enters the code |
 | `GET /v1/me` | whoami, key validation. Fields include `account`, `account_id`, `email`, `user` |
 | `GET /v1/links` (`?vm=`), `POST /v1/vms/{id}/links`, `PATCH\|DELETE /v1/links/{id}` [L] | `host` commands. List envelope is `{items, domain, can_rename, max_per_machine}` [L]. Fields: `url`, `port`, `name`, `visibility`/`public`, `visits`, `last_visit_at`, `vm_id`, `vm_name` |
-| `GET /v1/snapshots?limit=200&scope=mine\|org\|all`, `GET\|PATCH\|DELETE /v1/snapshots/{id}` | Snapshot commands |
-| `POST /v1/vms/{id}/snapshots` [L] (plural; `/snapshot` is 404) | Snapshot create. The dashboard sends optional `name` and `description`, `visibility` (`"private"` or `"organization"`) and boolean `pause` [L]. Windows uses that payload for the CLI flags in §1.6 [A]. |
+| `GET /v1/snapshots?limit=200&scope=mine\|organization\|all[&vm=ID]`, `GET\|PATCH\|DELETE /v1/snapshots/{id}` | `snapshot list --machine` resolves the machine reference to the ID used by `vm` |
+| `POST /v1/vms/{id}/snapshots` [L] | The CLI sends `{}` by default. `--name` and `--description` add their fields. `--share` adds `"visibility":"organization"` and `--pause` adds `"pause":true` [P]. |
 | `POST /v1/vms/{id}/restore` | `snapshot_id`, undo flag. Response carries `undo_snapshot` |
-| `POST /v1/vms/{id}/fork`, `POST /v1/snapshots/{id}/fork` [L] | `count`, `name`, with `Idempotency-Key` |
+| `POST /v1/vms/{id}/fork`, `POST /v1/snapshots/{id}/fork` [L] | `count`, `agent_logins` (default `true`), and optional `name`, with `Idempotency-Key` [P] |
 | `GET {url}/cli/VERSION`, `/cli/SHA256SUMS`, `/cli/bruny-{os}-{arch}` | Self-update [S][B] |
 
 JSON field names seen in the binary [B]: `account account_id api_key asked auto_wake available code created_at created_by created_by_email description desired_state disk_bytes disk_gb effective_auto_wake effective_idle_pause_minutes email error exit expires_at id idle_pause_minutes image instant items kind last_visit_at locked machines memory_mb message name next_cursor operation parent_snapshot_id pause_ms paused_reason plan port public ready_at region snapshot source_vm_id source_vm_name state_bytes status stored undo_snapshot url user vcpus visibility visits vm vm_id vm_name vm_status waiting`.
@@ -195,8 +198,8 @@ Method: see the [L] tag in §0. No API key was available or minted, so **nothing
 | `GET /vms?limit=N[&cursor=]` | live | `{items:[VM], next_cursor:null\|string}`. `limit=1` honoured. Cursor paging was not exercisable (1 machine) |
 | `GET\|PATCH\|DELETE /vms/{id}` | live | **Only a full UUID is accepted.** `GET /vms/{name}` and `/vms/{uuid-prefix}` return 404, so **name/prefix resolution is client-side** (list, then match) |
 | `POST /vms` | live | Body `{region, plan, image, agent_logins: bool, starter?, name?}` plus `Idempotency-Key: <uuid>`. Response `{vm, operation}` |
-| `POST /vms/{id}/actions`, `/wake`, `GET /vms/{id}/metrics` | live | metrics: `{interval_seconds, window_seconds, now, samples:[]}` |
-| `POST /vms/{id}/snapshots`, `/fork`, `/restore`; `GET /snapshots?scope=mine\|org\|all&limit=200[&vm=][&everything=true]`; `GET\|PATCH\|DELETE /snapshots/{id}`; `POST /snapshots/{id}/fork` | **live** (G-2, G-16) | restore body `{snapshot_id, undo: bool}`. Snapshot `status`: `creating`, `ready`, `failed`. Gated per account by `snapshots_off` |
+| `POST /vms/{id}/actions`, `/wake`, `GET /vms/{id}/metrics` | live | The CLI uses actions `stop` and `start` [P]. Metrics fields are `{interval_seconds, window_seconds, now, samples:[]}`. |
+| `POST /vms/{id}/snapshots`, `/fork`, `/restore`. `GET /snapshots?scope=mine\|organization\|all&limit=200[&vm=ID]`. `GET\|PATCH\|DELETE /snapshots/{id}` and `POST /snapshots/{id}/fork` | **live** (G-2, G-16) | See §2.2 for the CLI requests. The dashboard can add `everything=true` to the list query. Restore sends `{snapshot_id, undo: bool}`. Snapshot status values are `creating`, `ready`, and `failed`. The account must have snapshots enabled (`snapshots_off`). |
 | `GET /links[?vm=]`, `POST /vms/{id}/links`, `PATCH\|DELETE /links/{id}` | live | Link name regex `^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$` |
 | `GET\|PATCH /settings` | live | `{auto_wake, idle_pause_minutes, effective_idle_pause_minutes, enabled, can_edit, can_change_idle, idle_choices:[0,10,20,30,40,50,60]}` |
 | `GET /operations/{id}[?wait=20]` | live | Unknown id gives 404 `not_found` |
@@ -208,7 +211,7 @@ Method: see the [L] tag in §0. No API key was available or minted, so **nothing
 
 **VM object.** `{id, account_id, name, region, plan, image, desired_state, status, host_id, created_at, updated_at, deleted_at, starter, starter_status, locked, headless, idle_pause_minutes, auto_wake, effective_idle_pause_minutes, effective_auto_wake, last_active_at, paused_reason}`. Name regex: `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`.
 
-**Snapshot create payload.** The dashboard's snapshot form builds a JSON body with a boolean `pause` and a `visibility` string set to `"organization"` when sharing is selected or `"private"` by default. It includes `name` and `description` when their trimmed values are nonempty. This shape comes from static inspection of the dashboard's request construction. Authenticated snapshot creation was not exercised. [Public dashboard bundle](https://app.bruny.dev/assets/index-nwYZJBZ6.js)
+**Snapshot create payload.** The dashboard sends a boolean `pause` and a `visibility` string set to `"organization"` when sharing is selected or `"private"` by default. It includes nonempty `name` and `description` values. The CLI sends only the fields set by flags (§2.2). The dashboard body comes from its request code. Authenticated snapshot creation was outside the live check. [Public dashboard bundle](https://app.bruny.dev/assets/index-nwYZJBZ6.js)
 
 **Enumerations (G-9).**
 
@@ -237,7 +240,7 @@ Common rules:
 
 ### 3.1 exec
 - Client to server: the first text message `{"command":"…"}`, within 15 s, at most 64 KiB. Binary frames carry stdin. Then `{"eof":true}`, which is **mandatory even with no input**.
-- Fast path: send the `X-Bruny-Command: base64(cmd)` header plus `X-Bruny-EOF: 1`. If the server replies with `X-Bruny-Command-Accepted: 1`, do not resend the command. Keep long commands in the first message instead, because intermediaries limit header size. The base64 alphabet is presumed to be StdEncoding with padding ([A], G-5).
+- Fast path: up to 4,096 raw command bytes go in `X-Bruny-Command` using standard padded base64 (at most 5,464 encoded characters) [P]. When stdin is a terminal, add `X-Bruny-EOF: 1`. A reply with `X-Bruny-Command-Accepted: 1` skips the command frame. Longer commands go in the first text frame as `{"command":"…"}`.
 - Server to client: binary frames where byte `0x01` is stdout and `0x02` is stderr, followed by the payload. Text `{"exit":N}` comes last (128+signal for a signal), then close 1000. **No `{"exit"}` before the close means failure.**
 - Commands run in a login shell as user `user`, which has passwordless sudo.
 
@@ -247,7 +250,7 @@ Common rules:
 
 ### 3.3 attach
 - Same as shell, plus `{"end":true}`, which kills the session. Everyone attached shares the latest size.
-- On join, the server first sends `ESC ] 5379 ; bruny-session ; new BEL` or `ESC ] 5379 ; bruny-session ; resumed ; <unix-start> BEL`, then up to 256 KB of scrollback. The CLI turns this into "Started a new session on %s." or "Resumed the session on %s, …" [B]. On detach it prints "Left %s's session running. "bruny attach %s" or the dashboard picks it up." [B].
+- On join, the server first sends `ESC ] 5379 ; bruny-session ; new BEL` or `ESC ] 5379 ; bruny-session ; resumed ; <unix-start> BEL`, then up to 256 KB of scrollback. The CLI consumes the marker across frame boundaries and prints the session banner to stderr. Resumed banners report relative time as `started … ago`. Detaching prints how to rejoin the running session.
 
 ### 3.4 tcp
 - Raw tunnel to port 22 only (`?port=22` [B]; any other port gives `403 port_not_allowed`). Binary in both directions. Client `{"eof":true}` half-closes and the client keeps reading. Close 1000 when the remote end closes. No SSH authentication happens here. Keys go into `~/.ssh/authorized_keys` through exec, and host keys are read with `cat /etc/ssh/ssh_host_*_key.pub` [W][B].
@@ -256,20 +259,25 @@ Common rules:
 
 ## 4. Behavioral contracts (platform-neutral)
 
-### 4.1 Configuration layout [B]
+### 4.1 Configuration layout
 
-| Item | Upstream path | Content |
+| Item | Path | Content |
 |---|---|---|
-| Config | `~/.bruny/config.json` (`BRUNY_CONFIG` overrides) | API key and URL (`api_key`, `url`, account) [B]. Written atomically (`writeFileAtomic`) |
-| Legacy | `~/.config/attabox/…` (`oldConfigPath`) | Migrated on read [B] |
+| Windows config | `%USERPROFILE%\.bruny\config.json` (PLAN.md Q-3) | `api_key`, `url`, and `account`. Logout removes the saved key and account and keeps the URL. |
+| Official Linux config [P] | `$XDG_CONFIG_HOME/bruny/config.json`, or `~/.config/bruny/config.json` when unset | `url` and `api_key`. Mode `0600`. Logout deletes the file. |
+| Official Linux legacy config [P] | `~/.config/attabox/config.json` | The official CLI reads the file in place. |
 | SSH | `~/.bruny/ssh_config`, `~/.bruny/id_ed25519{,.pub}`, `~/.bruny/known_hosts` | §5 |
 | Temp (remote) | `"$HOME"/.bruny-*`, `*.bruny-part` | Sync staging [B] |
+
+`BRUNY_CONFIG` overrides the config file path on both clients [P].
 
 ### 4.2 Waiting and operations
 `create`, `pause`, `resume`, `delete`, `fork`, and `restore` wait until done unless `--no-wait` [D]. Waiting long-polls `GET /operations/{id}?wait=20` in a loop, with a TTY spinner and elapsed seconds (`%s… %ds`) [B]. `create` uses `Idempotency-Key: <random>` so a retried POST cannot create two machines [B].
 
-### 4.3 Escape sequence (`attach`, and `ssh` [A])
-`~.` typed at the start of a line detaches. The detector is `(*escape).scan` [B]. Rules, following OpenSSH:
+### 4.3 Escape sequence (`attach`)
+`attach` detaches with WebSocket close 1000 when you type `~.` at the start of a line [P]. `ssh` forwards all keystrokes verbatim.
+
+The attach scanner follows these rules.
 - The state `atLineStart` begins true. It becomes true after a `\r` or `\n` has been sent, and false after any other byte is sent.
 - When `atLineStart` is true and a `~` arrives, hold it. If the next byte is `.`, detach. If it is `~`, send a single `~`. Any other byte sends `~` plus that byte.
 - It is a byte-stream scanner, so it works across chunk boundaries and pastes.
@@ -277,19 +285,23 @@ Common rules:
 ### 4.4 push / pull diff-sync protocol [B] (undocumented; implemented over the **exec** WebSocket with POSIX tools on the machine)
 
 1. **Listing.** A remote script prints the magic header `BRUNY-SYNC\0`, then a type marker for the remote path: `D\0` for a directory, `F\0` for a file or symlink, or `N\0` for a missing path. For a directory it then runs `cd "$p" && find . -mindepth 1 \( -type f -o -type d -o -type l \) -printf '%y\t%s\t%T@\t%m\0%p\0%l\0'`, which emits type, size, mtime as fractional epoch seconds, octal mode, path, and symlink target, NUL-delimited. For a single file it uses `find "$p" -maxdepth 0 -printf …`.
-2. **Plan** (`makePlan`). A file is sent when it is missing on the other side or its size, mtime, or permissions differ. `--exclude` patterns apply on both sides. `--delete` removes destination-only entries. `--dry-run` prints the plan without acting.
+2. **Plan** (`makePlan`). A file is sent when it is missing on the other side or its size or mtime differs. On Unix, a mode change alone also triggers a copy (§6.4). `--exclude` patterns apply on both sides. `--delete` removes destination-only entries. `--dry-run` prints the plan without acting.
 3. **Push small files.** The CLI builds a local tar.gz (`packTar`) and streams it to `mkdir -p DIR && tar -xzpf - --no-same-owner -C DIR`.
 4. **Push big files** (`pushBig`). The file goes in gzip-compressed chunks into `NAME.bruny-part` via `gzip -dc | dd of=PART bs=1M seek=OFF oflag=seek_bytes conv=notrunc status=none && [ "$(stat -c %s PART)" -eq EXPECTED ]`. Interrupted copies resume ("run it again and it carries on" [D]). Then `mv` into place.
 5. **Pull small files** (`pullArchive`). Names go to the remote stdin, and `tar --null --no-recursion --hard-dereference -T - -czf -` streams back. The CLI unpacks locally (`unpackTar`), running `validRel` and `checkParents` against path traversal and symlink escape. A remote entry that was not requested aborts the copy: "the machine sent %q, which was not asked for; nothing more was copied".
 6. **Pull big files** (`pullBig`). The CLI fetches ranges with `tail -c +OFF FILE | head -c LEN | gzip -1c` and resumes from local partial files.
 7. **Delete.** Names go over NUL-delimited stdin to `xargs -0 rm -rf --`.
-8. **Cleanup and robustness.** `dropTemp` removes the remote `"$HOME"/.bruny-*` staging files. `retryMoved` reconnects after close 4002. Progress output looks like `%d of %s, %s of %s`.
+8. **Cleanup and robustness.** `dropTemp` removes the remote `"$HOME"/.bruny-*` staging files. `retryMoved` reconnects after close 4002.
 9. **Path rules** [D]. A remote path is relative to `~` unless it starts with `/`, and `~/x` is the same as `x`. A trailing slash copies the directory's contents rather than the directory. Symlinks are copied as links. Modes and mtimes are preserved.
 
-This protocol is an implicit contract with the **machine image** (GNU find, tar, gzip, dd, coreutils on Debian 13), not with the API server. It is stable only as long as Bruny keeps those tools (G-4).
+The Windows client uses 95 MiB (99,614,720 bytes) for both the big-file threshold and the chunk size. Files below the threshold also use chunked transfer when a resumable staging file exists. Push and pull stream each chunk without buffering it all in memory. The remote scripts depend on GNU find, tar, gzip, dd, and coreutils on the machine image.
+
+Live progress uses stderr if it is a terminal, or stdout if only stdout is a terminal. The final summary always goes to stdout, with decimal sizes, elapsed time rounded to 100 ms, and singular or plural counts. Examples include `Pushed 1 file (67.1 MB) to vm:~/dst in 400ms.`, `Pulled 2 files (8.0 MB) to ./dir in 1.2s.`, and `<target> is up to date; 15 paths already matched.`
+
+Dry-run output uses a six-character action column and one space before the path, as in `copy   path` and `delete path`. Directory paths end in `/`. A missing destination appears as `create path/` when copying a directory's contents. The CLI escapes terminal controls in plan paths and summary targets. The last line gives the counts as in `Would copy 2 files (8.0 MB) to ./dir and delete 1 path; 15 paths already match.`
 
 ### 4.5 Exit codes [A]
-`exec` uses the remote status (0–255). A local or API error exits 1 with `bruny: <message>` on stderr. Usage errors exit 2, following Go `flag` convention. `attach` exits 0 on detach and 0 on end. `ssh` exit status: the shell WebSocket has no exit message, so the CLI returns 0 on 4000 and 1 on other abnormal closes (G-12).
+`exec` uses the remote status (0–255). A local or API error exits 1 with `bruny: <message>` on stderr. Usage errors, including invoking `bruny` with no arguments, exit 2. Explicit help exits 0. `attach` exits 0 on detach. Both `ssh` and `attach` exit 0 on close 4000 and 1 on close 4003 or another abnormal close (G-12). See §6.3 for `ssh --stdio`.
 
 ### 4.6 Self-update [B][I]
 The CLI fetches `{signed-in origin}/cli/VERSION` and compares it semver-style (`releaseLess`), so dev builds (`isRelease` false) are skipped unless `--force`. It downloads `/cli/bruny-{os}-{arch}`, checks it against `/cli/SHA256SUMS` ("the download did not match its checksum; try again"), writes `.bruny-update-*` next to the binary, and renames over itself. It prints "Updated bruny X to Y at PATH." or "X is up to date". If the binary is not writable: "… cannot be replaced (…). Run it with the rights to write there, or install again: curl -fsSL {url}/cli/install.sh | sh". `--check` only reports.
@@ -298,8 +310,8 @@ The CLI fetches `{signed-in origin}/cli/VERSION` and compares it semver-style (`
 
 ## 5. ssh-config contract [D][B]
 
-- It writes `~/.bruny/ssh_config` with one `Host` block per machine. Observed directives: `Host <name>`, `User user`, `ProxyCommand <bruny> ssh --stdio %n`, `IdentityFile ~/.bruny/id_ed25519`, `IdentitiesOnly yes`, `UserKnownHostsFile ~/.bruny/known_hosts`. Whether `HostName` and `StrictHostKeyChecking` are written is not visible (G-13). A header comment says to rerun `bruny ssh-config`, or `bruny ssh-config --remove MACHINE` to drop a machine.
-- If `~/.ssh/config` lacks `Include ~/.bruny/ssh_config`, it copies the file to `~/.ssh/config.bruny-backup` and then adds that line **at the top** ("Added %q to the top of ~/.ssh/config."). Nothing else in the file is changed.
+- It writes `~/.bruny/ssh_config` with one block per machine, containing `Host <name>`, `User user`, `ProxyCommand <bruny> ssh --stdio %n`, `IdentityFile ~/.bruny/id_ed25519`, `IdentitiesOnly yes`, `UserKnownHostsFile ~/.bruny/known_hosts`, and `ServerAliveInterval 30` [P]. Run `bruny ssh-config --remove MACHINE` to drop a machine.
+- If `~/.ssh/config` lacks the Bruny Include, the CLI backs up the existing file to `~/.ssh/config.bruny-backup`. It adds `Include ~/.bruny/ssh_config` and a blank line at the top. See §6.3 for redirected Windows homes.
 - It creates `~/.bruny/id_ed25519` (ed25519, OpenSSH format) if missing. For each running machine it appends the public key over exec (`mkdir -p ~/.ssh; f=~/.ssh/authorized_keys; if ! grep -qxF "$key" "$f"; then printf '%s\n' "$key" >> "$f"; fi`) and records the host keys in `~/.bruny/known_hosts`. A paused machine gets its key on its first `ssh`, which wakes it.
 - With no NAME, every machine is updated and deleted machines are dropped. `--remove NAME` drops one machine. "No machines yet…" when the account has none.
 
@@ -324,11 +336,11 @@ The client does **not** need ConPTY. ConPTY is for programs that *host* a termin
 - `KEY_EVENT` with `bKeyDown` set: emit `uChar` (UTF-16) `wRepeatCount` times. Combine high and low surrogates across records before converting to UTF-8. Ignore `uChar == 0` (bare modifiers). With VT input on, arrows, function keys and Alt combinations already arrive as VT sequences in `uChar`.
 - Key-up of Alt that carries a character: emit it. This is the Alt+Numpad composition edge case.
 - `WINDOW_BUFFER_SIZE_EVENT`: trigger a resize check. Ignore `FOCUS_EVENT` and `MENU_EVENT`.
-- Bytes from the reader pass through the escape scanner (§4.3) and go out as binary WS frames of at most 32 KiB.
+- For `attach`, bytes from the reader pass through the escape scanner (§4.3). Both commands send keystrokes as binary WebSocket frames of at most 32 KiB.
 
 **Resize.** The size is `srWindow.Right-Left+1` columns by `Bottom-Top+1` rows from `GetConsoleScreenBufferInfo`, which is the window and not the buffer. Recompute on every `WINDOW_BUFFER_SIZE_EVENT` and also poll every 250 ms, because conhost does not report window-only resizes. Send `{"resize":[c,r]}` only when the size changed. Send the initial resize **before** any keystroke, as the protocol requires.
 
-**Output.** Write remote bytes with `windows.WriteFile(hOut, …)` directly. Do not use `os.Stdout.Write`, which on a console does UTF-8→UTF-16 conversion that can split multibyte sequences across writes. With output CP 65001 and VT processing, conhost and Windows Terminal parse UTF-8 and escape sequences across write boundaries. Strip the `ESC]5379;bruny-session;…BEL` OSC from attach output before writing, because conhost's handling of unknown OSCs is not guaranteed to be silent ([A], verify).
+**Output.** Write remote bytes with `windows.WriteFile(hOut, …)` directly. With output CP 65001 and VT processing, conhost and Windows Terminal parse UTF-8 and escape sequences across write boundaries. The OSC scanner consumes attach session markers before writing remote bytes. The CLI prints the banner to stderr with CRLF for a terminal and LF for redirected stderr.
 
 **Restoration** (on every exit path). The `console.Session` type restores the saved modes and code pages. The restore is idempotent, guarded by `sync.Once`, and runs from:
 - `defer` in `main` and in each command, plus `recover()` that restores and then re-panics. Goroutines spawned in sessions use a wrapper that recovers, restores and exits.
@@ -366,6 +378,7 @@ Host my-box
   IdentityFile ~/.bruny/id_ed25519
   IdentitiesOnly yes
   UserKnownHostsFile ~/.bruny/known_hosts
+  ServerAliveInterval 30
 ```
 
 - Resolve the path with `os.Executable()` and `filepath.EvalSymlinks`. If the path is a scoop shim or a WinGet links symlink, use the stable shim path so updates don't break the config ([A], verify per channel).
@@ -375,7 +388,7 @@ Host my-box
 **Editing `~/.ssh/config` safely:**
 1. Read the file as bytes and detect a UTF-8 BOM and the newline style (CRLF if any `\r\n` is present, else LF). Preserve both.
 2. Scan for an existing `Include` line referencing `.bruny/ssh_config`, case-insensitively and allowing either slash direction. If found, do nothing (idempotent).
-3. Otherwise, write the backup `config.bruny-backup` if it does not already exist (upstream behavior), then insert `Include ~/.bruny/ssh_config` plus the newline as the **first line**, after the BOM if present. It must come before any `Host` or `Match` block, because an `Include` inside a block is conditional.
+3. Otherwise, create `config.bruny-backup` if needed. Insert the Bruny Include and a blank line at the top, after the BOM if present. The Include must precede any `Host` or `Match` block. Reruns leave the resulting file byte-identical.
 4. Write atomically: temp file in the same dir, `FlushFileBuffers`, `MoveFileExW(MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)`, then re-apply the original file's DACL to the new file.
 5. Create `~/.ssh` if missing, with the ACL described below.
 
@@ -383,7 +396,7 @@ Host my-box
 
 **Permissions (critical).** Win32-OpenSSH refuses private keys and config files with permissive ACLs ("UNPROTECTED PRIVATE KEY FILE", "Bad owner or permissions"). For `id_ed25519`, `ssh_config`, `known_hosts` and `config.json`: set owner = current user, disable inheritance, and grant only the current user (FullControl), `SYSTEM` and `Administrators`. This is the same rule `ssh-keygen` applies. Use `SetNamedSecurityInfoW` with `PROTECTED_DACL_SECURITY_INFORMATION`. The test suite asserts that `ssh.exe -F` accepts the files.
 
-**`ssh --stdio`.** Stdin and stdout are anonymous pipes from ssh.exe. Copy stdin to binary frames. On EOF send `{"eof":true}` and keep reading. Copy received frames to stdout with `WriteFile`. On close 1000, flush, close stdout and exit 0. On an API error, print to stderr (ssh shows it) and exit 255. Auto-wake applies here: wake, wait, and if the key has not been installed yet, install it with exec before tunneling. This "key the first time you ssh" behavior is in [D]. Write nothing to stdout except tunnel bytes.
+**`ssh --stdio`.** Stdin and stdout carry tunnel bytes. On EOF the CLI sends `{"eof":true}` and keeps reading. On close 1000 it exits 0. A valid port other than 22 prints `bruny: Only port 22 can be tunnelled.` and exits 1 before sign-in or wake. An out-of-range port also exits 1. A nonnumeric port or a proxy failure exits 255. First use against a paused machine wakes it, installs the key, and records host keys before tunneling.
 
 ### 6.4 File sync (push/pull) on Windows
 
@@ -396,22 +409,22 @@ Host my-box
 | Unicode | Windows names are UTF-16. An unpaired surrogate cannot be encoded in UTF-8, so warn and skip it on push. Normalization: no NFC/NFD conversion, bytes are compared as UTF-8 |
 | Exec bit and modes, **push** | NTFS has no POSIX mode, and Go synthesizes 0666/0444. **Exclude mode from the change comparison on Windows** to avoid endless re-sends and clobbering remote `+x`. When a file already exists remotely, keep its remote mode: the tar entry gets the remote mode from the listing. New files get 0644, or 0755 when executable is inferred. Inference: the file is in a git work tree and the index mode is `100755` (one `git ls-files -s -z` per push, when `git` is available), else the content starts with `#!`. Directories get 0755. A read-only attribute maps to clearing `w` bits [A] |
 | Modes, **pull** | Ignore the POSIX mode, except that a mode without the owner `w` bit sets `FILE_ATTRIBUTE_READONLY` ([A], Q-9). Mode is excluded from the comparison |
-| mtime | Remote `%T@` has nanoseconds and NTFS stores 100 ns. Compare at **1 s granularity** after truncating both sides, upstream precision being unknown (G-4). Use 2 s on FAT/exFAT (detected via `GetVolumeInformationW`). Set it with `os.Chtimes` after writing |
+| mtime | Remote `%T@` has nanoseconds and NTFS stores 100 ns. Compare at **1 s granularity**, or 2 s on FAT/exFAT. Preserve fractional mtimes when writing where the filesystem supports them. |
 | Symlinks, **push** | `os.Lstat` and `Readlink`. A relative target is converted `\`→`/` and sent as a symlink. An absolute Windows target (`C:\…`, `\\…`) is meaningless remotely: warn and skip. Junctions and mount points (Go reports `ModeIrregular` since 1.23) and other reparse points such as AppExecLinks are not followed and are skipped with a warning. OneDrive and cloud-file placeholders: warn that reading hydrates them |
 | Symlinks, **pull** | Use `os.Symlink`. Go passes `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`, which works with Developer Mode or admin rights. Directory or file link type comes from the remote listing's type for the target (resolved within the tree when possible, else a file link). If creation fails with `ERROR_PRIVILEGE_NOT_HELD`, warn once and skip ([A], Q-9) |
 | Hard links | Pull uses `--hard-dereference` (content copies). Push sends content only |
 | Line endings | **Never converted.** Byte-exact. The README warns about git `core.autocrlf` |
-| Excludes | Patterns use slash semantics and are matched on both sides. Matching rules mirror upstream once known (G-4); interim rule: a pattern without `/` matches any path component's basename via `path.Match`, a pattern with `/` matches the whole relative path. Local matching is case-insensitive on Windows [A] |
+| Excludes | Patterns use slash semantics on both sides. A pattern without `/` matches any path component's basename. A pattern with `/` matches relative to the transfer root. Excluding a directory excludes its subtree. Windows matching ignores case. |
 | Atomic local writes | Write `name.bruny-part` in the target dir, apply mtime, then `MoveFileExW(REPLACE_EXISTING)`. On `ERROR_SHARING_VIOLATION` or `ERROR_ACCESS_DENIED` (AV scanners, editors), retry with backoff (5 times, about 2 s total), then report. Resumable big-file pulls keep `*.bruny-part` |
 | Path-traversal safety | Validate every received name: no `..`, not absolute, no drive letter or `:` (blocks NTFS alternate data streams), no `\`, and the parent chain contains no symlinks (`checkParents`) |
-| Remote side | The same POSIX scripts as upstream (§4.4) |
+| Remote side | Uses the POSIX tools in §4.4. Windows adds staging and path checks. |
 
 ### 6.5 Config and credential storage
 
 | Option | Pros | Cons |
 |---|---|---|
-| **A. `%USERPROFILE%\.bruny\config.json`, restricted DACL** (recommended default) | Same layout as upstream, so docs apply verbatim. `Include ~/.bruny/ssh_config` already requires `~/.bruny`. Simple. Works from any shell | Plaintext at rest, protected only by the ACL (same as upstream on Unix with 0600) |
-| B. `%APPDATA%\bruny\config.json` | Windows convention, roams | Diverges from docs and SSH paths. Roaming profiles would sync the key |
+| **A. `%USERPROFILE%\.bruny\config.json`, restricted DACL** (selected in PLAN.md Q-3) | Uses the same directory as the Windows CLI's OpenSSH files. Works from any shell | Plaintext at rest, protected by the ACL |
+| B. `%APPDATA%\bruny\config.json` | Windows convention, roams | Roaming profiles would sync the key |
 | C. Credential Manager (`CredWriteW`, generic credential `bruny:{url}`) for the key, other settings in config.json | Encrypted at rest with the user's logon credentials | Not visible to WSL. Some enterprise policies block it. More code paths |
 | D. DPAPI-encrypted blob in config.json | Encrypted at rest, file stays portable on the same machine | Config no longer readable by other tools. Needs a migration path |
 
@@ -468,20 +481,22 @@ Update source: see Q-4. Either our GitHub Releases, or `{BRUNY_URL}/cli/` if Bru
 | G-15 | Licensing and trademark: may a third party publish a binary named `bruny` and use the brand? Does the founder prefer to upstream Windows support into the private repo instead (§0.1: only `winch_unix.go` is platform-specific)? | Project strategy | Founder (highest priority) |
 | G-16 | Snapshot, fork and restore are present in the binary but undocumented. Are they GA, beta, or plan-gated? | Scope | Founder |
 
-### 7.1 Gap status after live verification (2026-12-04)
+### 7.1 Gap status after live and parity verification
 
 | ID | Status | Resolution / what is still needed |
 |---|---|---|
 | G-1 | **Resolved** [L] | §2.4 "Device login". `POST /device/codes` response field names still assumed (`code`, `expires_at`) |
 | G-2 | **Mostly resolved** [L] | All routes exist and shapes are recorded in §2.4. Stability is still a founder question. Cursor paging and Idempotency-Key replay were not exercisable |
 | G-3 | **Resolved** [L] | Rule locked in §2.4. Trial accounts cannot use `tiny-2g` (`402 trial_type`) |
-| G-4 | Open | Founder |
-| G-5, G-6 | Open | Needs an API key and a running machine (WS) |
+| G-4 | **Resolved** [P] | Basename globs match at any depth, a trailing `/` excludes the directory subtree, and `a/b.txt` is anchored. `**/x` matched `a/x` only in the test tree. Both clients compare mtimes at one-second granularity on the tested filesystem. Upstream writes whole seconds and recopies on a mode-only change. Windows preserves fractional mtimes and applies its Windows mode rules (§6.4). Upstream used tar at 98,566,144 bytes and chunks at 99,614,719 bytes. The exact cutoff is within that interval. Chunk size is 99,614,720 bytes. Upstream stages pushes as `.<file>.<8hex>.bruny-part`, writes with `dd seek=`, and sets mode and mtime before renaming. The tested pull and deletion commands use the tools in §4.4. |
+| G-5 | **Resolved** [P] | `X-Bruny-Command` uses standard padded base64 through 4,096 raw bytes. Larger commands use the first text frame (§3.1). |
+| G-6 | Open | Needs an API key and a running machine (WS) |
 | G-7, G-8 | Open | No `Retry-After` was seen on any response. Founder |
 | G-9 | **Mostly resolved** [L] | §2.4 enums. The operation success word is not yet observed |
 | G-10 | Open | Founder |
-| G-11, G-12 | Open | Needs an API key and a running machine |
-| G-13 | Open | Needs a Linux `bruny ssh-config` run |
-| G-14 | Open | Phase 2 default: `BRUNY_CONFIG` names the **file** |
+| G-11 | **Resolved** [P] | Official `attach` exits 1 on a 409 from the attach endpoint without calling wake. Windows adds auto-wake and `attach --no-wake` (§1.3). |
+| G-12 | **Resolved** [P] | For `ssh` and `attach`, close 4000 exits 0 and close 4003 or another abnormal close exits 1. Official `ssh` prints `Connection to <vm> closed.` on 4000 and `bruny: <vm>: <message>` on abnormal close. Windows `ssh` exits silently on 4000 and reports the pause reason on 4003. |
+| G-13 | **Resolved** [P] | §5 lists the seven upstream Host directives and the Include separator. The upstream backup and `known_hosts` use mode `0600`. A host key line is `<name> ssh-ed25519 <key>`. Upstream writes the public key file with mode `0644`. |
+| G-14 | **Resolved** [P] | `BRUNY_CONFIG` names a file. Linux defaults to `$XDG_CONFIG_HOME/bruny/config.json` or `~/.config/bruny/config.json` and can read `~/.config/attabox/config.json` in place. The Linux file contains `url` and `api_key` at mode `0600`. Linux logout deletes the file. Windows uses `%USERPROFILE%\.bruny\config.json` per PLAN.md Q-3. |
 | G-15 | Open (highest priority) | Founder |
 | G-16 | **Live** [L] | Routes are served and feature-gated per account by `snapshots_off`; GA status still a founder question |
