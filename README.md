@@ -16,9 +16,17 @@ This clean-room client targets compatibility with the official Linux CLI v0.6.3,
 
 ## Install
 
-Build from source to install today. No Windows release has been published. [GitHub Releases](https://github.com/kyzer1023/bruny-windows-cli/releases) and Scoop are coming soon. The repository also includes WinGet manifest templates for future distribution.
+Run this in PowerShell once a Windows release is available.
 
-Windows binaries are unsigned for now, so Microsoft Defender SmartScreen may warn. Authenticode signing is planned for published releases.
+```powershell
+irm https://raw.githubusercontent.com/kyzer1023/bruny-windows-cli/main/install.ps1 | iex
+```
+
+The installer verifies the release checksum, installs `bruny.exe` to `%LOCALAPPDATA%\Programs\bruny`, and adds that folder to your user PATH. Re-run the same command to update. To uninstall, delete the install folder and remove its entry from your user PATH in Windows Environment Variables.
+
+### Manual download
+
+Download `bruny-windows-amd64.zip` for x64 or `bruny-windows-arm64.zip` for Arm64, then extract `bruny.exe` into a folder on your user PATH. Windows binaries are unsigned for now, so Microsoft Defender SmartScreen may warn. [GitHub Releases](https://github.com/kyzer1023/bruny-windows-cli/releases)
 
 ### Build from source
 
@@ -32,11 +40,11 @@ go build -trimpath -o .\bruny.exe ./cmd/bruny
 
 `go version` should report `windows/amd64` or `windows/arm64` for your architecture. Keep the executable in a stable location if you plan to use OpenSSH. Add that directory to your user PATH, or replace `bruny` with the executable's path in the examples.
 
-### Update
+### Updating a source build
 
-Update your checkout and rebuild to update a source build today. Once Windows releases are available, `bruny update --check` will check for a new release and `bruny update` will install it. Development builds require `--force` for release updates. Use `bruny update --check --force` to check from a development build without replacing the executable.
+Update your checkout and rebuild to update a source build. Once Windows releases are available, `bruny update --check` will check for a new release and `bruny update` will install it. Published builds require signed updates. Development builds require `--force` for release updates. Use `bruny update --check --force` to check from a development build without replacing the executable.
 
-For release testing with a custom asset source, set `BRUNY_DOWNLOAD_BASE` for the installer or `BRUNY_UPDATE_URL` for the CLI to the full HTTPS directory URL. The updater also needs `VERSION`. Redirects stay on the same origin, with an exception for GitHub's release download URLs redirecting to GitHub release-asset hosts. When replacing an already signed executable, the installer and updater match the verified publisher of the replacement to the installed executable.
+For release testing with a custom asset source, set `BRUNY_DOWNLOAD_BASE` for `installer/install.ps1` or `BRUNY_UPDATE_URL` for the CLI to the full HTTPS directory URL. The updater also needs `VERSION`. Redirects stay on the same origin, with an exception for GitHub's release download URLs redirecting to GitHub release-asset hosts. When replacing an already signed executable, the release installer and updater match the verified publisher of the replacement to the installed executable.
 
 ## Quickstart
 
