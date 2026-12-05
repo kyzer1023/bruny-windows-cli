@@ -31,7 +31,7 @@
         $tag = 'v' + ($env:BRUNY_VERSION.Trim() -replace '^v', '')
         $releasePath = 'tags/' + [uri]::EscapeDataString($tag)
     }
-    $web = @{ UserAgent = 'bruny-windows-installer'; UseBasicParsing = $true; TimeoutSec = 60 }
+    $requestOptions = @{ UserAgent = 'bruny-windows-installer'; TimeoutSec = 60 }
 
     $directory = Join-Path $env:LOCALAPPDATA 'Programs\bruny'
     $executable = Join-Path $directory 'bruny.exe'
@@ -43,7 +43,7 @@
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         }
         try {
-            $release = Invoke-RestMethod @web "https://api.github.com/repos/$repository/releases/$releasePath"
+            $release = Invoke-RestMethod @requestOptions "https://api.github.com/repos/$repository/releases/$releasePath"
         } catch {
             $responseProperty = $_.Exception.PSObject.Properties['Response']
             $response = if ($responseProperty) { $responseProperty.Value }
@@ -69,7 +69,7 @@
         }
         $download = "https://github.com/$repository/releases/download/$([uri]::EscapeDataString($release.tag_name))"
         try {
-            $response = Invoke-WebRequest @web "$download/SHA256SUMS"
+            $response = Invoke-WebRequest @requestOptions -UseBasicParsing "$download/SHA256SUMS"
             $reader = [IO.StreamReader]::new($response.RawContentStream)
             try {
                 $checksums = $reader.ReadToEnd()
@@ -84,7 +84,7 @@
                 throw "Expected exactly one SHA-256 checksum for $assetName in SHA256SUMS."
             }
             $null = New-Item -ItemType Directory -Force -Path $directory
-            Invoke-WebRequest @web "$download/$assetName" -OutFile $staged
+            Invoke-WebRequest @requestOptions -UseBasicParsing "$download/$assetName" -OutFile $staged
         } catch {
             throw "Could not download Bruny release $($release.tag_name). $($_.Exception.Message)"
         }
