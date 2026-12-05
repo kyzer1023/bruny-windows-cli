@@ -61,7 +61,7 @@ function Assert-ReleaseTarget {
         }
     }
     try {
-        $remote = Invoke-RestMethod @releaseApi "$apiRoot/commits/tags/$escapedTag"
+        $remote = Invoke-RestMethod @releaseApi "$apiRoot/commits/$escapedTag"
     } catch {
         throw "Remote tag $Tag could not be resolved. $($_.Exception.Message)"
     }

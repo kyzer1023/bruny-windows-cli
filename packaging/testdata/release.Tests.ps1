@@ -109,7 +109,7 @@ function Invoke-RestMethod {
             if ($fixture.failRulesetDetail) { throw 'Ruleset detail API unavailable.' }
             return $fixture.ruleset
         }
-        ('^Get ' + [regex]::Escape("$api/commits/tags/v1.2.3-rc.1%2Bbuild.2") + '$') {
+        ('^Get ' + [regex]::Escape("$api/commits/v1.2.3-rc.1%2Bbuild.2") + '$') {
             $fixture.trace += 'check tag'
             $check = @($fixture.trace | Where-Object { $_ -ceq 'check tag' }).Count
             if ($fixture.failRemoteAt -eq $check) { throw 'Tag API unavailable.' }
