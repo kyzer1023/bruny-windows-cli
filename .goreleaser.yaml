@@ -17,10 +17,10 @@ builds:
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags:
-      - '-s -w -X main.version=v{{ .Version }}{{ if not .IsSnapshot }} -X github.com/kyzer1023/bruny-windows-cli/internal/update.requireUpdateSignature=true{{ end }}'
+      - '-s -w -X main.version=v{{ .Version }}{{ if and (not .IsSnapshot) (eq (index .Env "BRUNY_SIGN_RELEASE") "true") }} -X github.com/kyzer1023/bruny-windows-cli/internal/update.requireUpdateSignature=true{{ end }}'
     hooks:
       post:
-        - 'pwsh -NoProfile -NonInteractive -File packaging/sign.ps1 "{{ .Path }}" -Mode {{ if .IsSnapshot }}Snapshot{{ else }}Release{{ end }}'
+        - 'pwsh -NoProfile -NonInteractive -File packaging/sign.ps1 "{{ .Path }}" -Mode {{ if .IsSnapshot }}Snapshot{{ else if eq (index .Env "BRUNY_SIGN_RELEASE") "true" }}Release{{ else }}Unsigned{{ end }}'
 
 archives:
   - id: windows-zip

@@ -1,14 +1,36 @@
 # Bruny Windows CLI
 
-Run Bruny cloud machines from Windows without WSL. The client targets Windows 10 version 1809 or later and Windows 11 on x64 (AMD64) and Arm64.
+An unofficial native Windows port of the Bruny CLI for managing Bruny cloud machines without WSL. This is an independent project with no Bruny affiliation. Kyzer hosts it for now with the approval of Bruny founder Azrul. [Bruny documentation](https://docs.bruny.dev/)
+
+## Features and compatibility
+
+Sign in, manage machines, run remote commands, attach to persistent terminals, configure OpenSSH, sync files, and manage port links and snapshots. See the [command reference](#command-reference) for the supported operations.
+
+This clean-room client targets compatibility with the official Linux CLI v0.6.3, released December 1, 2026. The specification records tests against that Linux binary and documents Windows differences such as `attach` waking paused machines by default. [Technical specification](SPEC.md)
+
+## Requirements
+
+- Windows 10 version 1809 or later, or Windows 11, on x64 (AMD64) or Arm64.
+- Native Go 1.26.11 for your Windows architecture to build from source. [Go downloads](https://go.dev/dl/)
+- A Bruny account for commands that use the service. An OpenSSH client is needed for `ssh-config` integration with external SSH tools.
 
 ## Install
 
-No Windows release is published yet, so build from source. The upstream Bruny CLI ships macOS and Linux binaries only. [Upstream release checksums](https://app.bruny.dev/cli/SHA256SUMS)
+Run this in PowerShell once a Windows release is available.
+
+```powershell
+irm https://raw.githubusercontent.com/kyzer1023/bruny-windows-cli/main/install.ps1 | iex
+```
+
+The installer verifies the release checksum, installs `bruny.exe` to `%LOCALAPPDATA%\Programs\bruny`, and adds that folder to your user PATH. Re-run the same command to update. To uninstall, delete the install folder and remove its entry from your user PATH in Windows Environment Variables.
+
+### Manual download
+
+Download `bruny-windows-amd64.zip` for x64 or `bruny-windows-arm64.zip` for Arm64, then extract `bruny.exe` into a folder on your user PATH. Microsoft Defender SmartScreen may warn about unsigned Windows binaries. [GitHub Releases](https://github.com/kyzer1023/bruny-windows-cli/releases)
 
 ### Build from source
 
-Install native Go 1.26.11 for your Windows architecture. From the root of this checkout, run the following in PowerShell. [Go downloads](https://go.dev/dl/)
+From the root of this checkout, run the following in PowerShell.
 
 ```powershell
 go version
@@ -18,26 +40,11 @@ go build -trimpath -o .\bruny.exe ./cmd/bruny
 
 `go version` should report `windows/amd64` or `windows/arm64` for your architecture. Keep the executable in a stable location if you plan to use OpenSSH. Add that directory to your user PATH, or replace `bruny` with the executable's path in the examples.
 
-### Install a published release
+### Updating a source build
 
-The commands in this section require the corresponding release or package to be published. Get the Windows assets from this project's [GitHub Releases](https://github.com/kyzer1023/bruny-windows-cli/releases) page when they are available.
+Update your checkout and rebuild to update a source build. Once Windows releases are available, `bruny update --check` will check for a new release and `bruny update` will install it. Signed builds require signed updates. Development builds require `--force` for release updates. Use `bruny update --check --force` to check from a development build without replacing the executable.
 
-- **PowerShell installer.** Review [the installer script](installer/install.ps1), then run the following in Windows PowerShell 5.1 or PowerShell 7. The script selects the architecture, verifies the executable's SHA-256 checksum and Authenticode signature, and adds the install directory to the current session and your user PATH. The default is `%LOCALAPPDATA%\Programs\bruny`. To use another directory, set `$env:BRUNY_INSTALL_DIR` before running the script. Choose a path free of percent signs and semicolons.
-
-  ```powershell
-  irm https://github.com/kyzer1023/bruny-windows-cli/releases/latest/download/install.ps1 | iex
-  bruny version
-  ```
-
-- **Manual download.** Pick `bruny-windows-amd64.zip` or `bruny-windows-arm64.zip` for your system, or download the corresponding standalone `.exe`. Compare the download's `Get-FileHash -Algorithm SHA256` result with the entry for that exact filename in `SHA256SUMS` from the same release. Extract the ZIP or rename the standalone file to `bruny.exe`. Check that `Get-AuthenticodeSignature .\bruny.exe` reports `Valid` and inspect the signer. Move the executable to a stable folder and add that folder to your user PATH.
-- **Scoop.** The repository contains a manifest template. Once a bucket carries the rendered manifest, add that bucket and run `scoop install bruny`.
-- **WinGet.** The repository contains manifest templates for `Bruny.Bruny`. After publication in the WinGet source, run `winget install --id Bruny.Bruny --exact`.
-
-### Update
-
-For a script or manual install, run `bruny update --check` to check the available version and `bruny update` to install it. Once a release is available, use `bruny update --force` to replace a development build or reinstall the selected release. For a development build, use `bruny update --check --force` to check without replacing the executable. For managed installs, use `scoop update bruny` or `winget upgrade --id Bruny.Bruny --exact`.
-
-Set `BRUNY_DOWNLOAD_BASE` for the installer or `BRUNY_UPDATE_URL` for the CLI to use a different release source. Give each the full HTTPS directory URL that contains the release assets. The updater also needs `VERSION`. Redirects stay on the same origin, with an exception for GitHub's release download URLs redirecting to GitHub release-asset hosts. When replacing an already signed executable, the installer and updater match the verified publisher of the replacement to the installed executable.
+For release testing with a custom asset source, set `BRUNY_DOWNLOAD_BASE` for `installer/install.ps1` or `BRUNY_UPDATE_URL` for the CLI to the full HTTPS directory URL. The updater also needs `VERSION`. Redirects stay on the same origin, with an exception for GitHub's release download URLs redirecting to GitHub release-asset hosts. When replacing an already signed executable, the release installer and updater match the verified publisher of the replacement to the installed executable.
 
 ## Quickstart
 
@@ -166,11 +173,11 @@ The default threshold for large files is 95 MiB. Large files transfer in chunks 
 - **Links.** Bruny copies representable symbolic links as links. On push, it skips Windows absolute and drive-relative link targets, junctions, mount points, and unrecognized reparse points. On pull, enable Windows Developer Mode or use a shell with the privilege to create symlinks. When that privilege is unavailable, Bruny skips the affected links and warns.
 - **Cloud placeholders.** A push can download OneDrive or other Cloud Files placeholder contents when it reads files. Bruny warns when it encounters these placeholders on push. Exclude the folder to avoid hydration. During a pull, Bruny skips and protects cloud placeholders it finds locally.
 
-### Credentials, transport, and signing
+### Credentials and transport
 
 Bruny stores a saved API key in `%USERPROFILE%\.bruny\config.json`. The file holds the key as JSON text and uses a protected Windows discretionary access control list (DACL) for the current user, SYSTEM, and Administrators. Bruny uses private permissions for its generated SSH key and checks ownership and permissions when it reads sensitive files. Use `BRUNY_CONFIG` to choose a separate config file. `BRUNY_API_KEY` and `BRUNY_URL` override the saved key and URL. `bruny logout` removes the saved key. An environment key stays active until you remove it from the environment.
 
-The CLI uses HTTPS for the API and WSS for sessions. It refuses to send the API key over plain HTTP except to loopback for local tests. Release installers check SHA-256 and Authenticode. Signed release builds check downloaded updates before replacing the executable. The CLI sends no telemetry or crash reports.
+The CLI uses HTTPS for the API and WSS for sessions. It refuses to send the API key over plain HTTP except to loopback for local tests. The CLI sends no telemetry or crash reports.
 
 ## Develop and verify on Windows
 
@@ -218,4 +225,8 @@ Before v1.0, run the live smoke test on Windows 10 and 11 on x64 and Arm64, and 
 
 ### Release prerequisites
 
-The release workflow requires passing native x64 and Arm64 CI on the tag's commit and a GitHub tag ruleset that prevents changes to release tags. Configure Azure Artifact Signing with a certificate profile, an application that has the **Artifact Signing Certificate Profile Signer** role, and all six signing secrets documented in the release instructions. GoReleaser signs and timestamps both executables before creating archives and checksums. The publish step verifies the staged executable signatures again. The workflow renders package manifests for separate submission to Scoop and WinGet. [Release and signing instructions](packaging/README.md)
+The release workflow requires passing native x64 and Arm64 CI on the tag's commit and renders package manifests for separate submission to Scoop and WinGet. Configure Azure Artifact Signing to sign and timestamp both executables and verify Authenticode signatures before publication. An optional GitHub tag ruleset protects release tags after publication. [Release and signing instructions](packaging/README.md)
+
+## License
+
+This Windows implementation is available under the [MIT License](LICENSE).

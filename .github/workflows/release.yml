@@ -40,7 +40,9 @@ jobs:
           AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
-        run: ./packaging/check-signing-configuration.ps1
+        run: |
+          $signRelease = ./packaging/check-signing-configuration.ps1
+          "BRUNY_SIGN_RELEASE=$($signRelease.ToString().ToLowerInvariant())" >> $env:GITHUB_ENV
 
       - uses: actions/setup-go@v5
         with:
@@ -48,10 +50,11 @@ jobs:
           cache: true
 
       - name: Install Azure Artifact Signing module
+        if: env.BRUNY_SIGN_RELEASE == 'true'
         shell: pwsh
         run: Install-Module -Name ArtifactSigning -RequiredVersion 0.1.24 -Repository PSGallery -Scope CurrentUser -Force
 
-      - name: Build, sign, and package Windows binaries
+      - name: Build and package Windows binaries
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.3

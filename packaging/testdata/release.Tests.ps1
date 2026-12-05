@@ -17,10 +17,14 @@ function Assert-Blocked([scriptblock] $Action, [string] $Message) {
 }
 
 foreach ($name in $settings) { [Environment]::SetEnvironmentVariable($name, $null) }
+if ((& "$packaging/check-signing-configuration.ps1") -ne $false) { throw 'Expected unsigned mode without Azure settings.' }
 & "$packaging/sign.ps1" -Path 'missing.exe' -Mode Snapshot
-Assert-Blocked { & "$packaging/sign.ps1" -Path 'missing.exe' } 'AZURE_CLIENT_SECRET'
+& "$packaging/sign.ps1" -Path 'missing.exe' -Mode Unsigned
+Assert-Blocked { & "$packaging/sign.ps1" -Path 'missing.exe' } 'all six signing settings'
+[Environment]::SetEnvironmentVariable($settings[0], 'fixture')
+Assert-Blocked { & "$packaging/check-signing-configuration.ps1" } 'AZURE_CLIENT_SECRET'
 foreach ($name in $settings) { [Environment]::SetEnvironmentVariable($name, 'fixture') }
-& "$packaging/check-signing-configuration.ps1"
+if ((& "$packaging/check-signing-configuration.ps1") -ne $true) { throw 'Expected signed mode with all Azure settings.' }
 foreach ($name in $settings) {
     [Environment]::SetEnvironmentVariable($name, '  ')
     Assert-Blocked { & "$packaging/check-signing-configuration.ps1" } $name
@@ -45,6 +49,8 @@ function Write-Metadata([string] $BuildCommit) {
 }
 
 function Reset-ReleaseFixture {
+    $env:BRUNY_SIGN_RELEASE = 'true'
+    $env:BRUNY_RELEASE_RULESETS_TOKEN = 'fixture-rulesets-token'
     $fixture.Clear()
     $fixture.trace = @()
     $fixture.checked = @()
@@ -95,8 +101,6 @@ function Invoke-RestMethod {
         ('^Get ' + [regex]::Escape("$api/rulesets?includes_parents=false&targets=tag&per_page=100") + '$') {
             if (-not $FollowRelLink) { throw 'Expected a paginated repository tag ruleset lookup.' }
             $fixture.trace += 'list rulesets'
-            $check = @($fixture.trace | Where-Object { $_ -ceq 'list rulesets' }).Count
-            if ($fixture.failRulesetAt -eq $check) { throw 'Rulesets API unavailable.' }
             if ($fixture.noRulesets) { return ,@() }
             return ,@(@{ id = 7 })
         }
@@ -118,6 +122,13 @@ function Invoke-RestMethod {
             if ($ContentType -cne 'application/json' -or $data.tag_name -cne $tag -or $data.target_commitish -cne $commit -or
                 $data.draft -ne $true -or $data.prerelease -ne $true -or $data.generate_release_notes -ne $true) {
                 throw 'Expected a draft prerelease with generated notes for the tested commit.'
+            }
+            if ($fixture.unsigned) {
+                if ($data.body -cne "Unsigned build: Windows SmartScreen may warn on manual downloads`n`n") {
+                    throw 'Expected the SmartScreen notice ahead of the generated release notes.'
+                }
+            } elseif ($null -ne $data.body) {
+                throw 'Expected signed release notes to contain only the GitHub-generated content.'
             }
             if ($fixture.failCreate) { throw 'Draft creation failed.' }
             $fixture.draft = @{ id = $draftId; tag_name = $tag; draft = $true; target_commitish = $commit; assets = @() }
@@ -203,37 +214,7 @@ foreach ($boundary in 1..3) {
     Reset-ReleaseFixture
     $fixture.failRemoteAt = $boundary
     Assert-ReleaseBlocked 'Tag API unavailable' ($boundary -gt 1)
-
-    Reset-ReleaseFixture
-    $fixture.failRulesetAt = $boundary
-    Assert-ReleaseBlocked 'Rulesets API unavailable' ($boundary -gt 1)
 }
-
-Reset-ReleaseFixture
-$fixture.noRulesets = $true
-Assert-ReleaseBlocked 'Tag protection'
-Reset-ReleaseFixture
-$fixture.failRulesetDetail = $true
-Assert-ReleaseBlocked 'Ruleset detail API unavailable'
-Reset-ReleaseFixture
-$fixture.ruleset.enforcement = 'disabled'
-Assert-ReleaseBlocked 'Tag protection'
-Reset-ReleaseFixture
-$fixture.ruleset.Remove('bypass_actors')
-Assert-ReleaseBlocked 'Tag protection'
-$fixture.ruleset.bypass_actors = @(@{ actor_type = 'RepositoryRole'; bypass_mode = 'always' })
-Assert-ReleaseBlocked 'Tag protection'
-Reset-ReleaseFixture
-$fixture.ruleset.conditions.ref_name.include = @('refs/tags/v1.2.4', 'refs/heads/v*')
-Assert-ReleaseBlocked 'Tag protection'
-$fixture.ruleset.conditions.ref_name.include = @('refs/tags/v*')
-$fixture.ruleset.conditions.ref_name.exclude = @("refs/tags/$tag")
-Assert-ReleaseBlocked 'Tag protection'
-Reset-ReleaseFixture
-$fixture.ruleset.rules[0].parameters.update_allows_fetch_and_merge = $true
-Assert-ReleaseBlocked 'Tag protection'
-$fixture.ruleset.rules = @(@{ type = 'non_fast_forward' }, @{ type = 'update' })
-Assert-ReleaseBlocked 'Tag protection'
 
 foreach ($case in @(
     @{ flag = 'failList'; value = $true; message = 'Release list API unavailable'; draft = $false }
@@ -262,29 +243,91 @@ Assert-ReleaseBlocked 'A release already exists'
 if (($fixture.trace -join ',') -cne 'list releases') { throw 'A rerun modified a foreign public release.' }
 
 $binaries = @('dist/release/bruny-windows-amd64.exe', 'dist/release/bruny-windows-arm64.exe')
-$gate = @('list rulesets', 'read ruleset', 'check tag')
-$expected = @('list releases') + $gate + @('create draft') + @($expectedAssetNames | ForEach-Object { "upload $_" }) + $gate + @('read draft') + $gate + @('publish draft')
-foreach ($rulesetsToken in 'fixture-rulesets-token', '') {
-    Reset-ReleaseFixture
-    $env:BRUNY_RELEASE_RULESETS_TOKEN = $rulesetsToken
-    & $publish
-    if (($fixture.checked -join ' ') -cne ($binaries -join ' ')) { throw 'Expected both staged executables to be checked.' }
+function Assert-ReleasePublished([string[]] $Gate, [string] $Warning) {
+    $expected = @('list releases') + $Gate + @('create draft') + @($expectedAssetNames | ForEach-Object { "upload $_" }) + $Gate + @('read draft') + $Gate + @('publish draft')
+    $output = @(& $publish 3>&1)
+    if ($Warning) {
+        if (-not ($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and $_.Message -like "*$Warning*" })) {
+            throw "Expected a warning containing '$Warning'."
+        }
+    } elseif ($output.Count -ne 0) {
+        throw "Unexpected publication output: $output"
+    }
+    $expectedChecks = if (-not $fixture.unsigned) { $binaries }
+    if (($fixture.checked -join ' ') -cne ($expectedChecks -join ' ')) { throw 'Unexpected Authenticode checks.' }
     if ($fixture.publishAttempts -ne 1 -or $fixture.draft.draft -or ($fixture.trace -join ',') -cne ($expected -join ',')) {
         throw "Unexpected GitHub release lifecycle: $($fixture.trace -join ', ')"
     }
 }
 
+$gate = @('list rulesets', 'read ruleset', 'check tag')
+Reset-ReleaseFixture
+Assert-ReleasePublished $gate
+
+Reset-ReleaseFixture
+$env:BRUNY_SIGN_RELEASE = 'false'
+$fixture.unsigned = $true
+$fixture.badBinary = 'amd64'
+$fixture.noRulesets = $true
+Assert-ReleasePublished @('list rulesets', 'check tag') 'could not be confirmed'
+
+Reset-ReleaseFixture
+$env:BRUNY_SIGN_RELEASE = 'false'
+$env:BRUNY_RELEASE_RULESETS_TOKEN = ''
+$fixture.unsigned = $true
+Assert-ReleasePublished @('check tag') 'BRUNY_RELEASE_RULESETS_TOKEN is unset'
+
+Reset-ReleaseFixture
+$fixture.failRulesetDetail = $true
+Assert-ReleasePublished $gate 'could not be checked through the GitHub rulesets API'
+
+foreach ($change in @(
+    { $fixture.ruleset.enforcement = 'disabled' }
+    { $fixture.ruleset.Remove('bypass_actors') }
+    { $fixture.ruleset.bypass_actors = @(@{ actor_type = 'RepositoryRole'; bypass_mode = 'always' }) }
+    { $fixture.ruleset.conditions.ref_name.include = @('refs/tags/v1.2.4', 'refs/heads/v*') }
+    { $fixture.ruleset.conditions.ref_name.exclude = @("refs/tags/$tag") }
+    { $fixture.ruleset.rules[0].parameters.update_allows_fetch_and_merge = $true }
+    { $fixture.ruleset.rules = @(@{ type = 'non_fast_forward' }, @{ type = 'update' }) }
+)) {
+    Reset-ReleaseFixture
+    & $change
+    Assert-ReleasePublished $gate 'could not be confirmed'
+}
+
 foreach ($scope in 'refs/tags/*', 'refs/tags/**', "refs/tags/$tag", '~ALL') {
     Reset-ReleaseFixture
     $fixture.ruleset.conditions.ref_name.include = @($scope)
-    & $publish
-    if ($fixture.publishAttempts -ne 1 -or $fixture.draft.draft) { throw "Expected scope $scope to protect the release tag." }
+    Assert-ReleasePublished $gate
 }
 
 Reset-ReleaseFixture
 $fixture.stillDraft = $true
 Assert-Blocked $publish 'did not confirm publication'
 if ($fixture.publishAttempts -ne 1 -or -not $fixture.draft.draft) { throw 'Expected one publication attempt and an unchanged draft.' }
+
+$null = New-Item -ItemType Directory 'installer'
+Copy-Item -LiteralPath "$repo/installer/install.ps1" -Destination 'installer/install.ps1'
+Copy-Item -LiteralPath "$repo/install.ps1" -Destination 'install.ps1'
+$checksums = @()
+$artifacts = foreach ($name in $expectedAssetNames | Where-Object { $_ -match '\.(exe|zip)$' }) {
+    $path = "dist/$name"
+    Set-Content -LiteralPath $path $name
+    $checksums += "$((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant())  $name"
+    @{ name = $name; path = $path }
+}
+$checksums | Set-Content 'dist/SHA256SUMS'
+$artifacts | ConvertTo-Json | Set-Content 'dist/artifacts.json'
+foreach ($mode in @(
+    @{ sign = 'true'; installer = 'installer/install.ps1' }
+    @{ sign = 'false'; installer = 'install.ps1' }
+)) {
+    $env:BRUNY_SIGN_RELEASE = $mode.sign
+    & "$packaging/stage-release.ps1" -Tag $tag -Repository $target
+    if ((Get-FileHash -LiteralPath 'dist/release/install.ps1').Hash -cne (Get-FileHash -LiteralPath $mode.installer).Hash) {
+        throw "Expected to stage $($mode.installer) with BRUNY_SIGN_RELEASE=$($mode.sign)."
+    }
+}
 
 $ci = Get-Content -LiteralPath "$repo/.github/workflows/ci.yml" -Raw
 $release = Get-Content -LiteralPath "$repo/.github/workflows/release.yml" -Raw
@@ -300,10 +343,10 @@ if ($release -cnotmatch '(?m)^permissions:\r?\n  contents: read\r?$' -or
     $release -cnotmatch '(?m)^    uses: \./\.github/workflows/ci\.yml\r?$' -or
     $release -cnotmatch '(?m)^  windows:\r?\n    needs: ci\r?$' -or
     $release -cnotmatch '(?m)^          ref: \$\{\{ github\.sha \}\}\r?$' -or
-    $release -cnotmatch '(?s)run: \./packaging/check-signing-configuration\.ps1.*?args: release --clean --skip=publish.*?run: \./packaging/stage-release\.ps1.*?run: \./packaging/publish-release\.ps1 .*?-EventSha \$env:GITHUB_SHA') {
+    $release -cnotmatch '(?s)\$signRelease = \./packaging/check-signing-configuration\.ps1.*?BRUNY_SIGN_RELEASE=.*?\$env:GITHUB_ENV.*?args: release --clean --skip=publish.*?run: \./packaging/stage-release\.ps1.*?run: \./packaging/publish-release\.ps1 .*?-EventSha \$env:GITHUB_SHA') {
     throw 'Publication must wait for native CI of the same event SHA and run each signing and staging gate in order.'
 }
-if ($goreleaser -cnotmatch '\{\{ if not \.IsSnapshot \}\} -X github\.com/kyzer1023/bruny-windows-cli/internal/update\.requireUpdateSignature=true' -or
+if ($goreleaser -cnotmatch '\{\{ if and \(not \.IsSnapshot\) \(eq \(index \.Env "BRUNY_SIGN_RELEASE"\) "true"\) \}\} -X github\.com/kyzer1023/bruny-windows-cli/internal/update\.requireUpdateSignature=true' -or
     $goreleaser -cnotmatch '(?m)^release:\r?\n  disable: true\r?$') {
-    throw 'Public builds must require signed updates and publish exclusively via the release workflow.'
+    throw 'Signed releases must require signed updates. Publication must run exclusively via the release workflow.'
 }

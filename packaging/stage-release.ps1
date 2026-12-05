@@ -40,7 +40,8 @@ foreach ($arch in 'amd64', 'arm64') {
     }
 }
 
-Copy-Item -LiteralPath 'dist/SHA256SUMS', 'installer/install.ps1' -Destination 'dist/release'
+$installer = if ($env:BRUNY_SIGN_RELEASE -ceq 'true') { 'installer/install.ps1' } else { 'install.ps1' }
+Copy-Item -LiteralPath 'dist/SHA256SUMS', $installer -Destination 'dist/release'
 [IO.File]::WriteAllText((Join-Path $PWD 'dist/release/VERSION'), "$Tag`n")
 
 foreach ($manager in 'scoop', 'winget') {
