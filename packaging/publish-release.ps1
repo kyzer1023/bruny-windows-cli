@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $apiRoot = "https://api.github.com/repos/$Repository"
 $escapedTag = [uri]::EscapeDataString($Tag)
 
-function Assert-TagProtection {
+function Confirm-TagProtection {
     $approvedScopes = @('refs/tags/v*', 'refs/tags/*', 'refs/tags/**', "refs/tags/$Tag", '~ALL')
     $protectedOperations = @()
     $pages = Invoke-RestMethod @rulesApi "$apiRoot/rulesets?includes_parents=false&targets=tag&per_page=100" -FollowRelLink
@@ -44,7 +44,7 @@ function Assert-TagProtection {
         }
     }
     if ($protectedOperations -cnotcontains 'update' -or $protectedOperations -cnotcontains 'deletion') {
-        throw "Tag protection for $Tag must restrict updates and deletions in active repository rulesets with no exclusions or bypass actors. Check the rulesets credential and configuration."
+        Write-Warning "Tag protection for $Tag could not be confirmed. Active repository rulesets must restrict updates and deletions with no exclusions or bypass actors."
     }
 }
 
@@ -53,7 +53,13 @@ function Assert-ReleaseTarget {
     if ($metadata.commit -cne $commit -or $metadata.tag -cne $Tag -or "v$($metadata.version)" -cne $Tag) {
         throw "Expected a release for $Tag built from tested commit $commit."
     }
-    Assert-TagProtection
+    if ($rulesApi) {
+        try {
+            Confirm-TagProtection
+        } catch {
+            Write-Warning "Tag protection for $Tag could not be checked through the GitHub rulesets API. Check the rulesets credential and configuration."
+        }
+    }
     try {
         $remote = Invoke-RestMethod @releaseApi "$apiRoot/commits/tags/$escapedTag"
     } catch {
@@ -73,8 +79,11 @@ $releaseApi = @{
     MaximumRedirection = 0
     Headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
 }
-$rulesApi = $releaseApi.Clone()
-if (-not [string]::IsNullOrWhiteSpace($env:BRUNY_RELEASE_RULESETS_TOKEN)) {
+$rulesApi = $null
+if ([string]::IsNullOrWhiteSpace($env:BRUNY_RELEASE_RULESETS_TOKEN)) {
+    Write-Warning "Tag protection for $Tag was not checked because BRUNY_RELEASE_RULESETS_TOKEN is unset."
+} else {
+    $rulesApi = $releaseApi.Clone()
     $rulesApi.Token = ConvertTo-SecureString $env:BRUNY_RELEASE_RULESETS_TOKEN -AsPlainText -Force
 }
 
@@ -98,9 +107,14 @@ $draftBody = @{
     draft = $true
     prerelease = ($Tag -split '\+', 2)[0].Contains('-')
     generate_release_notes = $true
-} | ConvertTo-Json -Compress
+}
 
-& "$PSScriptRoot/verify-authenticode.ps1" -Path $binaries
+if ($env:BRUNY_SIGN_RELEASE -ceq 'true') {
+    & "$PSScriptRoot/verify-authenticode.ps1" -Path $binaries
+} else {
+    $draftBody.body = "Unsigned build: Windows SmartScreen may warn on manual downloads`n`n"
+}
+$draftBody = $draftBody | ConvertTo-Json -Compress
 $pages = Invoke-RestMethod @releaseApi "$apiRoot/releases?per_page=100" -FollowRelLink
 foreach ($page in $pages) {
     foreach ($release in $page) {

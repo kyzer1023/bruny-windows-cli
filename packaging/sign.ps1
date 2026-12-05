@@ -2,16 +2,18 @@ param(
     [Parameter(Mandatory)]
     [string] $Path,
 
-    [ValidateSet('Release', 'Snapshot')]
+    [ValidateSet('Release', 'Snapshot', 'Unsigned')]
     [string] $Mode = 'Release'
 )
 
-if ($Mode -eq 'Snapshot') {
+if ($Mode -ne 'Release') {
     return
 }
 
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/check-signing-configuration.ps1"
+if (-not (& "$PSScriptRoot/check-signing-configuration.ps1")) {
+    throw 'Azure Artifact Signing requires all six signing settings in Release mode.'
+}
 $binary = (Resolve-Path -LiteralPath $Path).ProviderPath
 
 Import-Module ArtifactSigning
