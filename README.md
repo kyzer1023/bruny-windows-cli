@@ -16,7 +16,7 @@ This clean-room client targets compatibility with the official Linux CLI v0.6.3,
 
 ## Install
 
-Run this in PowerShell once a Windows release is available.
+Run this in PowerShell to install the latest release.
 
 ```powershell
 irm https://raw.githubusercontent.com/kyzer1023/bruny-windows-cli/main/install.ps1 | iex
@@ -42,7 +42,7 @@ go build -trimpath -o .\bruny.exe ./cmd/bruny
 
 ### Updating a source build
 
-Update your checkout and rebuild to update a source build. Once Windows releases are available, `bruny update --check` will check for a new release and `bruny update` will install it. Signed builds require signed updates. Development builds require `--force` for release updates. Use `bruny update --check --force` to check from a development build without replacing the executable.
+Update your checkout and rebuild to update a source build. An installed release can update itself: `bruny update --check` checks for a new release and `bruny update` installs it. Signed builds require signed updates. Development builds require `--force` for release updates. Use `bruny update --check --force` to check from a development build without replacing the executable.
 
 For release testing with a custom asset source, set `BRUNY_DOWNLOAD_BASE` for `installer/install.ps1` or `BRUNY_UPDATE_URL` for the CLI to the full HTTPS directory URL. The updater also needs `VERSION`. Redirects stay on the same origin, with an exception for GitHub's release download URLs redirecting to GitHub release-asset hosts. When replacing an already signed executable, the release installer and updater match the verified publisher of the replacement to the installed executable.
 
